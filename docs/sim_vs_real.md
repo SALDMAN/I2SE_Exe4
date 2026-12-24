@@ -9,9 +9,10 @@ lane width ~340 px at y = 440, white board, black solid edges, black dashed midd
 brightness jitter, steering/motor lag, grey floor outside the board.
 
 **Differs**: simplistic room background (flat gradient instead of people/furniture), perfectly flat board, no
-camera roll/pitch/shake, simulator track is our own closed loop (ellipse-like with a mild S-bend), line edges are a bit softer
-than the real marker lines, car dynamics are a kinematic model with guessed constants (wheelbase 9 cm, max steer 30 deg,
-max speed 45 cm/s) — to be calibrated against the real car in Phase 2.
+camera roll/pitch/shake, line edges are a bit softer than the real marker lines, both solid lines are always exactly one lane from
+the dashed line (hand-drawn boards vary), the board size is unknown so lengths are scaled until lanes look as wide as in the
+videos, car dynamics are a kinematic model with guessed constants (wheelbase 9 cm, max steer 30 deg,
+max speed 45 cm/s) — to be calibrated against the real car.
 
 ## Detector on real frames (hand-labelled)
 

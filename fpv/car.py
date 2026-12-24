@@ -72,3 +72,28 @@ class RealCar:
         self.stop()
         if self.sock:
             self.sock.close()
+
+
+def main():
+    """Checks before the car drives itself:  python -m fpv.car --go --wheel 80 --speed 0 --seconds 2"""
+    import argparse
+    ap = argparse.ArgumentParser(description=main.__doc__)
+    ap.add_argument("--go", action="store_true", help="really send; without it only the bytes are printed")
+    ap.add_argument("--wheel", type=float, default=50, help="0 left, 50 straight, 100 right")
+    ap.add_argument("--speed", type=float, default=0)
+    ap.add_argument("--seconds", type=float, default=2)
+    a = ap.parse_args()
+    car = RealCar(dry_run=not a.go)
+    print("sending" if a.go else "DRY RUN", car.send(a.wheel, 0).hex(" "))
+    end = time.monotonic() + min(a.seconds, 5)
+    try:
+        while time.monotonic() < end:
+            car.send(a.wheel, a.speed)
+            time.sleep(0.05)
+    finally:
+        car.close()
+        print("stopped")
+
+
+if __name__ == "__main__":
+    main()

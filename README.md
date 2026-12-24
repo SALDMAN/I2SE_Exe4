@@ -6,45 +6,65 @@ the required controls (**Wheel** 0–100 %, 50 % = straight; **Speed** 0–100 %
 can drive as many laps as possible in 1 minute without leaving the lane and **without a human in the loop**.
 
 ## Scope
-**Phase 1 (this repo, the gate to receive the car)**
-- (a) Lane-center detection on real FPV videos + overlay of yellow center line, `Wheel`, `Speed`.
-- (b) A pure-Python FPV simulator that looks like the real videos, driven by the *same* detector + controller.
-- Recordings for every run: original video, overlay video, CSV `time,frame,wheel,speed` at the original FPS.
-- Docs: this README, [SRS.md](SRS.md), [docs/simulation_review.md](docs/simulation_review.md),
-  [docs/discovery.md](docs/discovery.md), [docs/sim_vs_real.md](docs/sim_vs_real.md).
+- Finds the road on real FPV videos and draws the line to follow (yellow), `Wheel` and `Speed`.
+- A pure-Python FPV simulator with the course boards, driven by the *same* detector and controller.
+- Drives the real car over Wi-Fi, with automatic stops, and a phone page with Start / Stop / speed limit.
+- Every run is recorded: original video, overlay video, CSV `time,frame,wheel,speed`.
 
-**Phase 2 (not done yet)**: connect the real car (`my-car-control`), the smartphone web app, race tuning.
-The code is split so these plug in without touching the vision/control core (see *Architecture*).
+**Not done yet:** driving the real car. The software has only been tested on recorded videos and in the simulator.
+Follow [docs/test_guide.md](docs/test_guide.md) for the first drives.
 
-## Quick start (Windows, Python 3.10+)
+Docs: [SRS.md](SRS.md), [docs/simulation_review.md](docs/simulation_review.md),
+[docs/discovery.md](docs/discovery.md), [docs/sim_vs_real.md](docs/sim_vs_real.md).
+
+## Quick start (Python 3.10+)
+Windows:
 ```
 py -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python run_video.py            # overlay on all videos in Ex4_FPV/  -> out/
-.venv\Scripts\python run_sim.py              # autonomous lap in the simulator (live window, q = quit)
-.venv\Scripts\python run_sim.py --headless   # same, no window
-.venv\Scripts\python -m pytest -q            # tests
+.venv\Scripts\python go.py
 ```
-Put the FPV videos in `Ex4_FPV/` (files named `4.mp4` … `8.mp4` are processed by default).
-Outputs go to `out/`: `<name>_original.mp4`, `<name>_overlay.mp4`, `<name>.csv`.
+Mac / Linux:
+```
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python go.py
+```
+A window opens and the car races for 60 seconds in the simulator (`q` = quit). Other commands:
+
+| Command | What it does |
+|---|---|
+| `python go.py pink pink` | another board: `board1`, `board2`, `pink`, `oval`; colours: `white`, `pink`, `dark` |
+| `python run_video.py` | overlay on all videos in `Ex4_FPV/` (put the course videos there) |
+| `python run_car.py` | camera of the real car, sends nothing; add `--go` to drive |
+| `python run_web.py` | the same with a page for the phone; add `--go` to drive |
+| `python sweep.py` | tries controller settings on every board |
+| `python score_video.py --video FILE` | how steadily the road is found in a video |
+| `python -m pytest -q` | all tests, about 3 minutes |
+
+Results go to `out/`: `<name>_original.mp4`, `<name>_overlay.mp4`, `<name>.csv`.
 
 ## Architecture
 ```
-frame (video / simulator / later live camera)
-   -> LaneDetector (fpv/detector.py)   lane-center points + error
+frame (video / simulator / live camera)
+   -> LaneDetector (fpv/detector.py)   line to follow + how sure we are
    -> Controller   (fpv/controller.py) Wheel %, Speed %
    -> Recorder     (fpv/recorder.py)   original + overlay video + CSV
-   -> car          Sim (fpv/sim.py) now;  my-car-control API in Phase 2
+   -> car          Sim (fpv/sim.py)  or  RealCar (fpv/car.py)
+DriveLoop (fpv/live.py) runs this for the real car and decides when to stop.
 ```
-- **Detector**: classical OpenCV. Dark-line mask, then scan rows in the lower image, find the nearest line on
-  each side of the car, take the midpoint, use the expected (perspective) lane width when a dashed line is
-  missing, robust-fit a smooth center line. No training data needed.
-- **Controller**: PD on lateral error + lane heading; slows down in sharp turns.
-- **Simulator**: ground-plane perspective rendering (camera height, FOV, horizon matched to the videos),
-  white board with black solid edges + dashed middle line, kinematic bicycle car with steering/motor lag.
+- **Detector**: classical OpenCV, no training. Looks at the ground from above and searches for the arc with a dashed
+  line in the middle and a solid line on both sides. Works for dark lines on a light board and light lines on a dark mat.
+- **Controller**: steers at a point of the line 18 cm ahead; slows down in bends.
+- **Driving line**: the dashed line by default, because it leaves the most room on both sides. `--target left|right`
+  drives in one lane.
+- **Automatic stops**: no new picture for 0.5 s, road not seen for 1 s, time is up, or the program ends.
+- **Simulator**: the course boards traced from photos, seen through a camera like the real one.
 
-## Known limitations (honest status)
-- Real-video overlays are heuristic; frames with ambiguous lines (wide open board, camera roll, board edge) can be wrong.
-  There is no ground truth for the real videos, so quality is judged visually (see `docs/sim_vs_real.md`).
-- `my-car-control` was not available when this was built, so the car API is not integrated yet (Phase 2).
-- The simulator track is our own design, not a copy of the course track.
+## Known limitations
+- The real car has not driven with this code yet. Speeds, steering strength and delay in the simulator are guesses.
+- The road can be "found" for a moment when the car is already off the board, so the 1-second stop is not guaranteed there.
+- There is no car video of the pink board or white board #2; those were tested only in the simulator (and pink on
+  recoloured frames).
+- The mat is tested on videos only. The simulator's `dark` colours use board 1's shape without the mat's drawings.
+- Detection results and known misses: [docs/sim_vs_real.md](docs/sim_vs_real.md).

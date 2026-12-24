@@ -146,3 +146,10 @@ def test_camera_reports_age_when_the_stream_freezes():
 def test_missing_camera_gives_a_clear_error():
     with pytest.raises(SystemExit, match="Wi-Fi"):
         LatestFrame("no_such_video.mp4")
+
+
+def test_bad_limits_are_refused_on_the_command_line():
+    from run_car import parser
+    for bad in (["--max-steer", "80"], ["--max-speed", "101"], ["--max-speed", "x"]):
+        with pytest.raises(SystemExit):
+            parser().parse_args(bad)
