@@ -1,4 +1,7 @@
-"""Try controller settings in the simulator on every board; a setting is good only if no run leaves the road."""
+"""Try controller settings in the simulator on every board; a setting is good only if no run leaves the road.
+
+Takes several minutes per setting; prints each one when it is done.
+"""
 from concurrent.futures import ProcessPoolExecutor
 from itertools import product
 from run_sim import run
@@ -14,11 +17,11 @@ def one(job):
 
 if __name__ == "__main__":
     jobs = list(product(SETTINGS, BOARDS, (0, 1, 2)))
-    with ProcessPoolExecutor(6) as pool:
-        results = list(pool.map(one, jobs))
     n = len(BOARDS) * 3
-    for i, s in enumerate(SETTINGS):
-        r = results[i * n:(i + 1) * n]
-        print(s, "laps", min(x["laps"] for x in r), "-", max(x["laps"] for x in r),
-              "| off track:", sum(x["off_track"] for x in r), "of", n,
-              "| closest to a line: %.1f cm" % min(x["min_edge_gap_cm"] for x in r), flush=True)
+    with ProcessPoolExecutor(6) as pool:
+        results = pool.map(one, jobs)
+        for s in SETTINGS:
+            r = [next(results) for _ in range(n)]
+            print(s, "laps", min(x["laps"] for x in r), "-", max(x["laps"] for x in r),
+                  "| off track:", sum(x["off_track"] for x in r), "of", n,
+                  "| closest to a line: %.1f cm" % min(x["min_edge_gap_cm"] for x in r), flush=True)
