@@ -28,6 +28,10 @@ python run_car.py --time 20
 Nothing is sent to the car yet. Put the car on the board by hand and move it slowly along the road.
 **Good:** the yellow line stays on the dashed line, on straights and in bends.
 
+**Measure the delay:** run `python run_car.py --time 60` again and point the car at a phone that shows a running stopwatch.
+Take a photo with the phone's stopwatch and the computer window both visible. The difference between the two times is the delay.
+Over 0.3 seconds: only drive slowly, and tell us.
+
 ## 3. Steering and motor, wheels in the air
 
 Hold the car up so the wheels turn freely.
@@ -84,6 +88,7 @@ Repeat steps 2 and 5 on every board you have: white #1, white #2 and the printed
 2. The first speed that moves the car, and the highest speed that gave three clean laps, for each board.
 3. Which way the wheels turned in step 3.
 4. The width of one lane and the height of the camera above the board, in cm.
-5. A phone video of any run that went wrong.
+5. The delay from step 2 (send the photo).
+6. A phone video of any run that went wrong.
 
 The videos show people in the room. Do not put them in the public GitHub repository.

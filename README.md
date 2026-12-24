@@ -63,6 +63,9 @@ DriveLoop (fpv/live.py) runs this for the real car and decides when to stop.
 
 ## Known limitations
 - The real car has not driven with this code yet. Speeds, steering strength and delay in the simulator are guesses.
+- **Video delay is not handled yet.** The simulator has no delay; the real picture arrives late over Wi-Fi. Tried in the
+  simulator: with 0.2 s delay the car laps at speed 60/40 but leaves the road at 100/60; with 0.3 s only about 35/25
+  works; with 0.5 s even that fails on white board #1. Measure the delay (test guide, step 2) before driving fast.
 - The road can be "found" for a moment when the car is already off the board, so the 1-second stop is not guaranteed there.
 - There is no car video of the pink board or white board #2; those were tested only in the simulator (and pink on
   recoloured frames).
