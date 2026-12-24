@@ -3,7 +3,7 @@ import numpy as np
 
 
 class Controller:
-    def __init__(self, kp=70.0, kh=25.0, kd=20.0, max_speed=100.0, min_speed=95.0, smooth=0.5):
+    def __init__(self, kp=70.0, kh=25.0, kd=20.0, max_speed=70.0, min_speed=35.0, smooth=0.5):
         self.kp, self.kh, self.kd = kp, kh, kd
         self.max_speed, self.min_speed = max_speed, min_speed
         self.smooth = smooth

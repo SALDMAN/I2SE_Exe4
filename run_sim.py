@@ -11,8 +11,9 @@ from fpv.recorder import Recorder
 from fpv.sim import Sim, W, H
 
 
-def run(laps=1, max_time=60.0, fps=25.0, out="out", name="sim", show=False, seed=0, record=True):
-    sim, det, ctl = Sim(fps=fps, seed=seed), LaneDetector(), Controller()
+def run(laps=1, max_time=60.0, fps=25.0, out="out", name="sim", show=False, seed=0, record=True,
+        **controller):
+    sim, det, ctl = Sim(fps=fps, seed=seed), LaneDetector(), Controller(**controller)
     rec = Recorder(out, name, fps, (W, H)) if record else None
     wheel, speed = 50.0, 0.0
     lap_times, last = [], 0.0
