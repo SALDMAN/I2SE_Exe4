@@ -12,3 +12,18 @@ brightness jitter, steering/motor lag, grey floor outside the board.
 camera roll/pitch/shake, simulator track is our own closed loop (ellipse-like with a mild S-bend), line edges are a bit softer
 than the real marker lines, car dynamics are a kinematic model with guessed constants (wheelbase 9 cm, max steer 30 deg,
 max speed 45 cm/s) — to be calibrated against the real car in Phase 2.
+
+## Detector on real frames (hand-labelled)
+
+45 frames, labels drawn in [labels_check.png](frames/labels_check.png). Correct = the dashed line is found within 40 px at image row 382.
+
+| Board | First detector* | Current detector |
+|---|---|---|
+| White #1 | 22/30 | 28/30 |
+| White #1 recoloured pink (no pink video exists) | - | 27/30 |
+| Printed mat | 5/15 | 15/15 |
+
+*The first detector followed a lane, not the dashed line, so it was scored on the middle of either lane.
+The detector was tuned while looking at these frames, so treat the numbers as slightly optimistic.
+Known misses: dashed line almost level in the picture, car already off the road, checkered start line.
+Run `python -m tests.test_real_frames` for every frame.

@@ -1,139 +1,255 @@
-"""LaneDetector: FPV frame -> lane middle line (classical OpenCV, no training).
+"""LaneDetector: FPV frame -> line to drive along (classical OpenCV, no training).
 
-The track is a white board with black lines (solid edges, dashed middle).
-The car sits in a lane bounded by the nearest dark line on its left and on its
-right.  Dashes make one boundary appear/disappear, so we track the expected
-lane width per image row and, when a boundary is missing or doubtful, trust
-the boundary closest to where the lane center was before.
+The road is solid line + dashed middle line + solid line.  We look at the ground from above
+(using the known camera height and angle) and search for the arc whose middle is dashed and whose
+two sides, one lane width away, are solid.  Fitting the three lines together keeps the result on
+one road when other parts of the track are in view.  Works for dark lines on a light board and for
+light lines on a dark mat.
 """
 from dataclasses import dataclass, field
+import math
 import cv2
 import numpy as np
+
+W, H = 848, 478                       # all geometry below is for this frame size
+HORIZON, HFOV_DEG, CAM_H = 0.53, 100.0, 5.4       # camera, same values as the simulator (cm)
+F = (W / 2) / math.tan(math.radians(HFOV_DEG / 2))
+CY = HORIZON * H
+ROW = 382                             # image row where `error` and `dash_x` are measured
+
+CELL = 0.25                           # cm per pixel of the top view
+X_MAX, Z_MIN, Z_MAX = 32.0, 8.0, 40.0
+BW, BH = int(2 * X_MAX / CELL), int((Z_MAX - Z_MIN) / CELL)
+Z_REF = CAM_H * F / (ROW - CY)        # ground distance of ROW, about 15 cm
+
+S = np.arange(-9.0, 21.0, 1.5)        # cm along the road, 0 = next to the reference point
+WEIGHT = np.where(S > 12, 0.5, 1.0)
+DASH_MAX = 10.5                       # cm; a longer mark is a solid line
+DASH_FILL = 0.55                      # share of the dashed line that is painted, after softening
+LANE_MIN, LANE_MAX = 7.0, 17.0        # cm; the white board has about 9, the printed mat about 14.5
 
 
 @dataclass
 class LaneResult:
-    points: np.ndarray            # (N,2) lane-center points (x,y), bottom -> up
-    error: float                  # lateral error at look-ahead, -1..1 (+ = lane is to the right)
-    heading: float                # lane direction, +right (dx/dy of the center line, in px/px)
-    confidence: float             # 0..1
-    boundaries: list = field(default_factory=list)   # [(y, xl, xr)] for debug drawing
+    points: np.ndarray            # (N,2) image points of the line to follow, near -> far
+    error: float                  # lateral error at ROW, -1..1 (+ = line is to the right)
+    heading: float                # dx/dy of that line in the image at ROW
+    confidence: float             # 0..1, share of the expected lines really seen
+    boundaries: list = field(default_factory=list)   # image polylines of the two solid lines
+    dash_x: float = 0.0           # x of the dashed line at ROW
+
+
+def _to_image(x, z):
+    return W / 2 + F * x / z, CY + CAM_H * F / z
+
+
+def _arc(p, side, s):
+    """Ground points (x, z) of the line `side` cm right of the road middle. p = (d, angle, curvature)."""
+    d, a, k = (np.asarray(v)[..., None] for v in p)
+    k = np.where(np.abs(k) < 1e-5, 1e-5, k)
+    t = a + k * s
+    x = d * np.cos(a) + (np.cos(a) - np.cos(t)) / k + side * np.cos(t)
+    z = Z_REF - d * np.sin(a) + (np.sin(t) - np.sin(a)) / k - side * np.sin(t)
+    return x, z
 
 
 class LaneDetector:
-    def __init__(self, horizon=0.53, roi_top=0.62, roi_bottom=0.97, n_rows=14,
-                 lookahead=0.80, width_k=1.8):
-        self.horizon = horizon
-        self.roi_top, self.roi_bottom = roi_top, roi_bottom
-        self.n_rows = n_rows
-        self.lookahead = lookahead
-        self.k = width_k                 # lane width (as fraction of image W) per ... see _expected_w
-        self.prev_cx = {}                # row index -> last center x
-        self.last = None
+    def __init__(self, target="middle"):
+        self.offset = {"left": -0.5, "middle": 0.0, "right": 0.5}[target]     # in lane widths
+        gx, gz = np.meshgrid((np.arange(BW) + 0.5) * CELL - X_MAX, Z_MAX - (np.arange(BH) + 0.5) * CELL)
+        u, v = _to_image(gx, gz)
+        self._mx, self._my = u.astype(np.float32), v.astype(np.float32)
+        self._seen = ((u >= 0) & (u < W) & (v < H)).astype(np.uint8)
+        inner = cv2.erode(cv2.copyMakeBorder(self._seen, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0),
+                          np.ones((5, 5), np.uint8))[1:-1, 1:-1]
+        self._inner, self._rim = inner > 0, (inner > 0) & (cv2.erode(inner, np.ones((3, 3), np.uint8)) == 0)
+        self._seen = cv2.copyMakeBorder(self._seen, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+        self._rng = np.random.default_rng(0)
+        self.reset()
 
-    # ---- helpers -------------------------------------------------------
-    def _line_mask(self, gray):
-        blur = cv2.GaussianBlur(gray, (5, 5), 0)
-        local = cv2.blur(blur, (41, 41))
-        m = ((blur.astype(np.int16) < local.astype(np.int16) - 35) & (blur < 110))
-        return m.astype(np.uint8)
+    def reset(self):
+        self.fit, self.dark, self.conf, self.n = None, True, 0.0, 0
 
-    def _expected_w(self, y, H, W):
-        yh = self.horizon * H
-        return self.k * (y - yh) * W / 848.0 * (478.0 / H)
+    # ---- top view -------------------------------------------------------
+    def _channels(self, frame):
+        """Top view -> {dark lines?: ((dashes, solid lines, solid or cut-off lines), dash centres in cm)}."""
+        top = cv2.remap(cv2.GaussianBlur(frame, (3, 3), 0), self._mx, self._my, cv2.INTER_LINEAR,
+                        borderMode=cv2.BORDER_REPLICATE)
+        gray = cv2.cvtColor(top, cv2.COLOR_BGR2GRAY)
+        hsv = cv2.cvtColor(top, cv2.COLOR_BGR2HSV)
+        ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
+        out = {}
+        for dark in (True, False):
+            thin = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT if dark else cv2.MORPH_TOPHAT, ker) > 35
+            colour = np.zeros_like(thin)
+            if not dark:
+                thin &= (hsv[..., 1] < 90) & (gray > 0.55 * np.percentile(gray[self._inner], 99.5))   # skips grey arrows
+                colour = (hsv[..., 1] > 110) & (hsv[..., 2] > 90) & self._inner   # kerbs, grass, yellow blocks: road edge
+            thin = (thin & self._inner).astype(np.uint8)
+            n, lab, st, mid = cv2.connectedComponentsWithStats(thin)
+            size = np.hypot(st[:, 2], st[:, 3]) * CELL
+            short = size < DASH_MAX
+            big_enough = st[:, 4] * CELL * CELL > 0.4
+            cut = np.zeros(n, bool)                       # touches the edge of the view: could be either kind
+            cut[np.unique(lab[self._rim])] = True
+            is_dash, is_solid, maybe_solid = short & big_enough, ~short, ~short | cut
+            is_dash[0] = is_solid[0] = maybe_solid[0] = False
+            near_colour = cv2.dilate(colour.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+            kerb = colour | (thin.astype(bool) & near_colour)
+            maps = tuple(self._soft(m) for m in (is_dash[lab] & ~near_colour, is_solid[lab] | kerb,
+                                                 maybe_solid[lab] | kerb))
+            mid = mid[is_dash]
+            out[dark] = maps, np.stack([(mid[:, 0] + 0.5) * CELL - X_MAX, Z_MAX - (mid[:, 1] + 0.5) * CELL], 1)
+        return out
 
     @staticmethod
-    def _runs(row):
-        d = np.diff(np.concatenate(([0], row, [0])))
-        s, e = np.where(d == 1)[0], np.where(d == -1)[0]
-        return s, e
+    def _soft(m):
+        m = cv2.GaussianBlur(cv2.dilate(m.astype(np.float32), np.ones((3, 3), np.uint8)), (5, 5), 0)
+        return cv2.copyMakeBorder(m, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0).ravel()
 
-    # ---- main ----------------------------------------------------------
+    # ---- fit ------------------------------------------------------------
+    def _indices(self, p):
+        """Top-view cell of every sample: rows = middle, left, right, then four lines inside the lanes."""
+        w = p[3][:, None]
+        out = []
+        for side in (0 * w, -w, w, -w / 2, w / 2, -w / 4, w / 4):
+            x, z = _arc(p[:3], side, S)
+            c = np.clip(np.floor((x + X_MAX) / CELL) + 1, 0, BW + 1).astype(np.int32)
+            r = np.clip(np.floor((Z_MAX - z) / CELL) + 1, 0, BH + 1).astype(np.int32)
+            out.append(r * (BW + 2) + c)
+        return np.stack(out)
+
+    def _score(self, idx, p, maps):
+        dash, solid, edge = maps
+        seen = self._seen.ravel()[idx] * WEIGHT
+        n = seen.sum(-1) + 1e-6                                            # (7, candidates)
+        hit_d = (dash[idx[0]] * seen[0]).sum(-1)
+        hit_s = (solid[idx] * seen).sum(-1)
+        hit_s[1:3] = (edge[idx[1:3]] * seen[1:3]).sum(-1)
+        f_dash = np.minimum(hit_d / n[0] / DASH_FILL, 1.0)
+        ev = n[0] * (2.4 * f_dash - 1.2) - 1.5 * hit_s[0]
+        ev += (1.4 * hit_s[1:3] - 0.6 * n[1:3]).sum(0)
+        ev -= 0.8 * hit_s[3:].sum(0) + 1.0 * (dash[idx[3:]] * seen[3:]).sum(-1).sum(0)
+        ev -= 60 * np.abs(p[2])                                            # prefer gentle bends
+        ev -= 2.0 * np.maximum(np.abs(p[0]) - 8, 0)                        # the car is on this road, not the next one
+        return ev, f_dash, hit_s[1:3] / n[1:3], n
+
+    @staticmethod
+    def _seeds(dots):
+        """Candidate roads through every pair of neighbouring dashes, for a few bends and lane widths."""
+        i, j = np.nonzero(np.triu(np.ones((len(dots), len(dots))), 1))
+        gap = np.hypot(*(dots[j] - dots[i]).T)
+        near = (gap > 3) & (gap < 20)
+        a, b = dots[i[near]], dots[j[near]]
+        if not len(a):
+            return np.zeros((4, 0))
+        ang = np.arctan2(b[:, 0] - a[:, 0], b[:, 1] - a[:, 1])
+        ang = (ang + np.pi / 2) % np.pi - np.pi / 2                         # always pointing away from the car
+        m = (a + b) / 2
+        out = []
+        for k in (-0.07, -0.04, -0.015, 0.0, 0.015, 0.04, 0.07):
+            along = -(m[:, 0] * np.sin(ang) + (m[:, 1] - Z_REF) * np.cos(ang))      # from the pair to the reference point
+            t = np.clip(ang + k * along, -1.45, 1.45)
+            kk = k if k else 1e-5
+            x = m[:, 0] + (np.cos(ang) - np.cos(ang + kk * along)) / kk
+            z = m[:, 1] + (np.sin(ang + kk * along) - np.sin(ang)) / kk
+            d = x * np.cos(t) - (z - Z_REF) * np.sin(t)
+            out += [np.stack([d, t, np.full_like(d, k), np.full_like(d, w)]) for w in (8.0, 10.0, 14.5)]
+        return np.concatenate(out, 1)
+
+    def _search(self, channel, start):
+        """Best road near `start` (or through any pair of dashes if None) -> (score, params)."""
+        maps, dots = channel
+        if start is None:
+            seeds = self._seeds(dots)
+            if not seeds.shape[1]:
+                return -np.inf, None
+            ev = self._score(self._indices(seeds), seeds, maps)[0]
+            seeds = seeds[:, np.argsort(ev)[-8:]]
+        else:
+            seeds = start[:, None]
+        for spread in ((1.2, 0.12, 0.012, 0.8), (0.5, 0.05, 0.006, 0.4), (0.2, 0.02, 0.003, 0.2)):
+            noise = self._rng.normal(size=(4, seeds.shape[1], 240 // seeds.shape[1])) * np.array(spread)[:, None, None]
+            noise[..., 0] = 0
+            p = (seeds[..., None] + noise).reshape(4, -1)
+            p[1] = np.clip(p[1], -1.45, 1.45)
+            p[2] = np.clip(p[2], -0.09, 0.09)
+            p[3] = np.clip(p[3], LANE_MIN, LANE_MAX)
+            ev = self._score(self._indices(p), p, maps)[0]
+            seeds = p[:, np.argsort(ev)[-3:]]
+        return float(ev.max()), seeds[:, -1]
+
+    def _confidence(self, p, maps):
+        _, f_dash, f_side, n = self._score(self._indices(p[:, None]), p[:, None], maps)
+        parts = [(f_dash[0], n[0, 0])] + [(f_side[i, 0], n[i + 1, 0]) for i in (0, 1)]
+        parts = [(min(1.0, f / 0.8), m) for f, m in parts if m > 5]
+        return sum(f * m for f, m in parts) / sum(m for _, m in parts) if len(parts) > 1 else 0.0
+
+    # ---- main -----------------------------------------------------------
     def detect(self, frame):
-        H, W = frame.shape[:2]
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        mask = self._line_mask(gray)
-        yh = self.horizon * H
-        ys = np.linspace(self.roi_bottom * H, self.roi_top * H, self.n_rows).astype(int)
-        pts, bnds = [], []
-        below = None                     # center found on the row below (continuity going up)
-        for i, y in enumerate(ys):
-            row = mask[max(0, y - 1):y + 2].max(axis=0)
-            s, e = self._runs(row)
-            maxw = 0.12 * W * (y - yh) / (H - yh) + 6
-            keep = (e - s) <= maxw
-            segs = ((s[keep] + e[keep]) / 2.0)
-            ref = below if below is not None else self.prev_cx.get(i, W / 2.0)
-            ew = self._expected_w(y, H, W)
-            left = segs[segs < ref]
-            right = segs[segs >= ref]
-            xl = left.max() if len(left) else None
-            xr = right.min() if len(right) else None
-            cx = None
-            if xl is not None and xr is not None:
-                w = xr - xl
-                if 0.7 * ew <= w <= 1.35 * ew:
-                    cx = (xl + xr) / 2
-                    self.k = 0.98 * self.k + 0.02 * (w / (ew / self.k))
-                elif (ref - xl) < (xr - ref):
-                    cx = xl + ew / 2
-                else:
-                    cx = xr - ew / 2
-            elif xl is not None:
-                cx = xl + ew / 2
-            elif xr is not None:
-                cx = xr - ew / 2
-            if cx is not None:
-                cx = float(np.clip(cx, 0, W - 1))
-                pts.append((cx, float(y)))
-                below = cx
-                self.prev_cx[i] = cx
-                bnds.append((int(y), xl, xr))
-        conf = len(pts) / self.n_rows
-        if len(pts) < 3:
-            if self.last is not None:                    # hold last estimate
-                r = self.last
-                return LaneResult(r.points, r.error, r.heading, 0.0, [])
-            return LaneResult(np.zeros((0, 2)), 0.0, 0.0, 0.0, [])
-        P = np.array(pts)
-        # smooth center line: x as quadratic function of y
-        deg = 2 if len(P) >= 8 else 1
-        c = np.polyfit(P[:, 1], P[:, 0], 1)          # robust: line first, drop outliers
-        for _ in range(2):
-            r = np.abs(np.polyval(c, P[:, 1]) - P[:, 0])
-            good = r <= max(25.0, 1.5 * np.median(r))
-            if good.sum() < 3:
-                break
-            Q = P[good]
-            c = np.polyfit(Q[:, 1], Q[:, 0], 1 if len(Q) < 8 else deg)
-            if len(Q) >= 8:
-                r = np.abs(np.polyval(c, P[:, 1]) - P[:, 0])
-                if (r <= 40).sum() >= 3:
-                    P = P[r <= 40] if _ == 1 else P
-        c = np.polyfit(P[:, 1], P[:, 0], deg if len(P) >= 8 else 1)
-        ysm = np.linspace(P[:, 1].max(), P[:, 1].min(), 20)
-        smooth = np.stack([np.polyval(c, ysm), ysm], 1)
-        yl = self.lookahead * H
-        yl = float(np.clip(yl, P[:, 1].min(), P[:, 1].max()))
-        err = (np.polyval(c, yl) - W / 2) / (W / 2)
-        head = float(np.polyval(np.polyder(c), yl))
-        res = LaneResult(smooth, float(np.clip(err, -1, 1)), head, conf, bnds)
-        self.last = res
-        return res
+        h0, w0 = frame.shape[:2]
+        if (w0, h0) != (W, H):
+            frame = cv2.resize(frame, (W, H), interpolation=cv2.INTER_AREA)
+        ch = self._channels(frame)
+        self.n += 1
+        lost = self.fit is None or self.conf < 0.4
+        cands = []
+        if not lost:
+            ev, p = self._search(ch[self.dark], self.fit)
+            cands.append((ev + 4, p, self.dark))                           # small bonus for staying on the same road
+        if lost or self.n % 5 == 0:
+            cands += [(*self._search(ch[d], None), d) for d in ((True, False) if lost else (self.dark,))]
+        _, p, dark = max(cands, key=lambda c: c[0])
+        self.conf = 0.0 if p is None else self._confidence(p, ch[dark][0])
+        if self.conf >= 0.25:
+            self.fit, self.dark = p, dark
+        else:
+            self.conf = 0.0
+        return self._result(w0 / W, h0 / H)
+
+    def _result(self, sx, sy):
+        if self.fit is None:
+            return LaneResult(np.zeros((0, 2)), 0.0, 0.0, 0.0)
+        p, w = self.fit[:3], self.fit[3]
+        x_t, slope = self._at_row(p, self.offset * w)
+        line = [self._polyline(p, o, sx, sy) for o in (self.offset * w, -w, w)]
+        return LaneResult(line[0], float(np.clip((x_t - W / 2) / (W / 2), -1, 1)), slope, self.conf,
+                          line[1:], self._at_row(p, 0.0)[0] * sx)
+
+    @staticmethod
+    def _polyline(p, side, sx, sy):
+        x, z = _arc(p, side, np.arange(-12.0, 21.0, 1.0))
+        ok = z > Z_MIN
+        u, v = _to_image(x[ok], z[ok])
+        return np.stack([u * sx, v * sy], 1)
+
+    @staticmethod
+    def _at_row(p, side):
+        """x and dx/dy of a line where it crosses ROW (nearest approach if it does not)."""
+        x, z = _arc(p, side, np.arange(-30.0, 30.0, 0.5))
+        ok = z > 3
+        x, z = x[ok], z[ok]
+        g = np.abs(z - Z_REF)
+        i = int(np.argmin(g + 0.02 * np.abs(x)))
+        i = min(max(i, 1), len(x) - 2)
+        u, v = _to_image(x[i - 1:i + 2], z[i - 1:i + 2])
+        dv = v[2] - v[0]
+        slope = (u[2] - u[0]) / dv if abs(dv) > 1e-3 else 0.0
+        return float(u[1] + (ROW - v[1]) * np.clip(slope, -8, 8)), float(np.clip(slope, -8, 8))
 
 
 def draw_overlay(frame, res, wheel, speed):
     out = frame.copy()
-    for y, xl, xr in res.boundaries:
-        for x in (xl, xr):
-            if x is not None:
-                cv2.circle(out, (int(x), int(y)), 3, (255, 200, 0), -1)
+    for line in res.boundaries:
+        if len(line) > 1:
+            cv2.polylines(out, [line.astype(np.int32).reshape(-1, 1, 2)], False, (255, 200, 0), 1, cv2.LINE_AA)
     if len(res.points) > 1:
         cv2.polylines(out, [res.points.astype(np.int32).reshape(-1, 1, 2)], False,
                       (0, 255, 255), 4, cv2.LINE_AA)
-    H, W = out.shape[:2]
-    cv2.putText(out, f"Wheel: {wheel:.0f}%", (int(W * 0.72), int(H * 0.80)),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2, cv2.LINE_AA)
-    cv2.putText(out, f"Speed: {speed:.0f}%", (int(W * 0.72), int(H * 0.87)),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2, cv2.LINE_AA)
+    h, w = out.shape[:2]
+    k = h / 478
+    cv2.putText(out, f"Wheel: {wheel:.0f}%", (int(w * 0.72), int(h * 0.80)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8 * k, (0, 255, 0), max(1, round(2 * k)), cv2.LINE_AA)
+    cv2.putText(out, f"Speed: {speed:.0f}%", (int(w * 0.72), int(h * 0.87)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8 * k, (0, 255, 0), max(1, round(2 * k)), cv2.LINE_AA)
     return out

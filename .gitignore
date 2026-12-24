@@ -3,3 +3,4 @@ __pycache__/
 .pytest_cache/
 Ex4_FPV/
 I2SE_Exe4.docx.pdf
+out/
