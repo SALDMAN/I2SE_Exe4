@@ -1,8 +1,12 @@
+import pytest
 from run_sim import run
 
 
-def test_one_lap():
-    r = run(laps=1, record=False)
+@pytest.mark.parametrize("seed", [0, 1, 2])
+@pytest.mark.parametrize("track,colors", [("board1", "white"), ("board2", "white"), ("pink", "pink"), ("board1", "dark")])
+def test_one_lap_inside_the_outer_lines(track, colors, seed):
+    r = run(laps=1, record=False, track=track, colors=colors, seed=seed, max_speed=100, min_speed=60)
+    print(track, colors, seed, "lap", round(r["time"], 1), "s, closest to a line", round(r["min_edge_gap_cm"], 1), "cm")
     assert r["laps"] == 1 and not r["off_track"] and r["time"] < 60
 
 
@@ -10,3 +14,11 @@ def test_speed_limits_are_passed_on():
     slow = run(laps=100, max_time=3, record=False, max_speed=30, min_speed=30)
     fast = run(laps=100, max_time=3, record=False, max_speed=90, min_speed=90)
     assert slow["distance_cm"] < 0.5 * fast["distance_cm"]
+
+
+def test_off_track_is_noticed():
+    from fpv.sim import Sim, Track
+    sim = Sim(track=Track("board1"))
+    while not sim.step(100, 50):
+        assert sim.t < 10
+    assert sim.off_track

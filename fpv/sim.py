@@ -1,5 +1,9 @@
 """Phase 1(b): pure-Python FPV simulator that mimics the real videos.
 
+Tracks: "oval" (our own), and "board1", "board2", "pink": the course boards, dashes traced from photos
+(fpv/boards.json).  The board size is not known, so lengths are in "simulator cm": scaled until the lane
+looks as wide as in the real videos.
+
 Real setup (from Ex4_FPV videos, 848x478): white board, black solid lane edges and a
 black dashed middle line, very low camera (~5 cm), looking forward with the horizon at
 ~53% of the image height, wide FOV (~100 deg).  The car drives in the lane between a solid
@@ -8,7 +12,9 @@ edge and the dashed middle line.
 World units: cm.  Car: kinematic bicycle driven by Wheel (0-100, 50 = straight) and
 Speed (0-100).  Rendering: ground-plane inverse perspective with cv2.remap (no 3D engine).
 """
+import json
 import math
+import os
 import cv2
 import numpy as np
 
@@ -22,69 +28,80 @@ LINE_W = 0.9           # cm, black line width
 CAM_FWD = 6.0          # camera is this far ahead of the rear axle
 
 
+CAR_W = 6.0             # cm, car width in the same units
+COLORS = {              # board, lines (BGR)
+    "white": ((235, 235, 235), (20, 20, 20)),
+    "pink": ((156, 129, 202), (30, 25, 35)),
+    "dark": ((48, 42, 40), (225, 225, 225)),
+}
+
+
 class Track:
-    def __init__(self):
-        t = np.linspace(0, 2 * np.pi, 2000, endpoint=False)
-        # closed loop with an S-bend (all curves wider than the car's turning radius)
-        x = 80 * np.cos(t) - 3 * np.cos(2 * t)
-        y = 45 * np.sin(t) - 4 * np.sin(2 * t)
-        self.center = np.stack([x, y], 1)                 # road middle (dashed line)
-        d = np.gradient(self.center, axis=0)
+    def __init__(self, shape="oval", colors="white"):
+        if shape == "oval":
+            t = np.linspace(0, 2 * np.pi, 2000, endpoint=False)
+            self.lane, self.dash, self.period = LANE_W, 4.0, 10.0
+            self.center = np.stack([80 * np.cos(t) - 3 * np.cos(2 * t), 45 * np.sin(t) - 4 * np.sin(2 * t)], 1)
+        else:
+            with open(os.path.join(os.path.dirname(__file__), "boards.json")) as f:
+                b = json.load(f)[shape]
+            self.lane, self.dash, self.period = b["lane"], b["dash"], b["period"]
+            self.center = self._smooth_loop(np.array(b["points"]))
+        d = np.roll(self.center, -1, 0) - np.roll(self.center, 1, 0)
         d /= np.linalg.norm(d, axis=1, keepdims=True)
         self.tangent = d
         self.normal = np.stack([d[:, 1], -d[:, 0]], 1)    # left of travel direction (world y points down)
-        self.lane_center = self.center + self.normal * LANE_W / 2   # car's lane (left lane)
-        seg = np.linalg.norm(np.diff(np.vstack([self.center, self.center[:1]]), axis=0), axis=1)
-        self.length = seg.sum()
-        self.min_radius = self._min_radius()
-        self._raster()
+        self.length = np.linalg.norm(np.roll(self.center, -1, 0) - self.center, axis=1).sum()
+        self._raster(*COLORS[colors])
 
-    def _min_radius(self):
-        p = self.lane_center
-        d1 = np.gradient(p, axis=0)
-        d2 = np.gradient(d1, axis=0)
-        k = np.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]) / (np.linalg.norm(d1, axis=1) ** 3 + 1e-9)
-        return 1.0 / k.max()
+    @staticmethod
+    def _smooth_loop(p, n=2000):
+        """Closed, evenly spaced, slightly smoothed curve through the traced dashes."""
+        s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.roll(p, -1, 0) - p, axis=1))])
+        q = np.vstack([p, p[:1]])
+        t = np.linspace(0, s[-1], n, endpoint=False)
+        c = np.stack([np.interp(t, s, q[:, 0]), np.interp(t, s, q[:, 1])], 1)
+        m = int(5.0 / (s[-1] / n)) | 1                    # 5 cm moving average, twice
+        for _ in range(2):
+            c = np.stack([np.convolve(np.r_[c[-m:, k], c[:, k], c[:m, k]], np.ones(m) / m, "same")[m:-m]
+                          for k in (0, 1)], 1)
+        return c
 
-    def _raster(self):
-        m = 40.0
-        allp = np.vstack([self.center + self.normal * LANE_W, self.center - self.normal * LANE_W])
-        self.x0, self.y0 = allp[:, 0].min() - m, allp[:, 1].min() - m
-        w = int((allp[:, 0].max() + m - self.x0) / RES)
-        h = int((allp[:, 1].max() + m - self.y0) / RES)
-        img = np.full((h, w), 120, np.uint8)               # grey floor
-        cv2.rectangle(img, (int(15 / RES), int(15 / RES)), (w - int(15 / RES), h - int(15 / RES)), 235, -1)  # white board
+    def _raster(self, board, line):
+        m = 25.0
+        allp = np.vstack([self.center + self.normal * self.lane, self.center - self.normal * self.lane])
+        self.x0, self.y0 = allp.min(0) - m
+        w, h = ((allp.max(0) + m - (self.x0, self.y0)) / RES).astype(int)
+        img = np.full((h, w, 3), 120, np.uint8)            # grey floor
+        e = int((m - 4) / RES)
+        cv2.rectangle(img, (e, e), (w - e, h - e), board, -1)
         th = max(1, int(round(LINE_W / RES)))
 
         def poly(pts):
             return self.to_px(pts).astype(np.int32).reshape(-1, 1, 2)
-        for off in (+LANE_W, -LANE_W):                     # solid edges
-            cv2.polylines(img, [poly(self.center + self.normal * off)], True, 20, th, cv2.LINE_AA)
-        # dashed middle line: 4 cm dash, 6 cm gap
-        s = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(self.center, axis=0, append=self.center[:1]), axis=1))])
-        on = (s % 10.0) < 4.0
-        i = 0
+        for off in (self.lane, -self.lane):                # solid edges
+            cv2.polylines(img, [poly(self.center + self.normal * off)], True, line, th, cv2.LINE_AA)
         n = len(self.center)
-        while i < n:
-            if on[i]:
-                j = i
-                while j < n and on[j]:
-                    j += 1
-                cv2.polylines(img, [poly(self.center[i:min(j + 1, n)])], False, 20, th, cv2.LINE_AA)
-                i = j
-            else:
-                i += 1
+        s = np.arange(n) * self.length / n if self.period != 10.0 else np.concatenate(
+            [[0], np.cumsum(np.linalg.norm(np.diff(self.center, axis=0), axis=1))])
+        on = (s % self.period) < self.dash
+        starts = np.nonzero(on & ~np.roll(on, 1))[0]
+        for i in starts:                                   # dashed middle line
+            j = i
+            while j < n and on[j]:
+                j += 1
+            cv2.polylines(img, [poly(self.center[i:j])], False, line, th, cv2.LINE_AA)
         self.img = img
 
     def to_px(self, pts):
         return np.stack([(pts[:, 0] - self.x0) / RES, (pts[:, 1] - self.y0) / RES], 1)
 
-    def nearest(self, p):
-        """(index, signed lateral offset from the car's lane center (+ = left), progress index)"""
-        d = np.linalg.norm(self.lane_center - p, axis=1)
-        i = int(d.argmin())
-        lat = float(np.dot(p - self.lane_center[i], self.normal[i]))
-        return i, lat
+    def nearest(self, p, around=None):
+        """(index, signed distance from the dashed line, + = left); searches near index `around` if given."""
+        n = len(self.center)
+        ids = np.arange(n) if around is None else np.arange(around - n // 12, around + n // 12) % n
+        i = int(ids[np.linalg.norm(self.center[ids] - p, axis=1).argmin()])
+        return i, float(np.dot(p - self.center[i], self.normal[i]))
 
 
 class Sim:
@@ -95,8 +112,9 @@ class Sim:
     STEER_TAU = 0.12      # s, steering servo lag
     SPEED_TAU = 0.25      # s, motor lag
 
-    def __init__(self, fps=25.0, seed=0, track=None):
+    def __init__(self, fps=25.0, seed=0, track=None, target="middle"):
         self.track = track or Track()
+        self.target = {"left": 0.5, "middle": 0.0, "right": -0.5}[target] * self.track.lane   # + = left
         self.dt = 1.0 / fps
         self.fps = fps
         self.rng = np.random.default_rng(seed)
@@ -106,7 +124,7 @@ class Sim:
     def reset(self):
         tr = self.track
         i0 = 0
-        self.pos = tr.lane_center[i0].copy()
+        self.pos = tr.center[i0] + tr.normal[i0] * self.target
         self.yaw = math.atan2(*tr.tangent[i0][::-1])
         self.steer = 0.0
         self.v = 0.0
@@ -121,17 +139,13 @@ class Sim:
     def _build_camera(self):
         fx = (W / 2) / math.tan(math.radians(HFOV_DEG / 2))
         cy = HORIZON * H
-        u, v = np.meshgrid(np.arange(W), np.arange(H))
-        below = v > cy + 1.0
-        z = np.where(below, CAM_H * fx / np.maximum(v - cy, 1e-3), 1e4)   # forward distance
-        lat = (u - W / 2) / fx * z                                       # + = right
-        self._fwd, self._rgt, self._below = z, lat, below
-        # sky / background above the horizon (flat room-like colors with a gradient)
-        bg = np.zeros((H, W, 3), np.uint8)
-        grad = np.linspace(170, 120, H).astype(np.uint8)[:, None]
-        bg[:] = grad[..., None]
-        self._bg = bg
-        self._bg_gray = np.ascontiguousarray(bg[..., 0])
+        self._top = int(cy) + 2                                           # first image row that shows the ground
+        u, v = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(self._top, H, dtype=np.float32))
+        self._fwd = np.float32(CAM_H * fx) / (v - np.float32(cy))         # forward distance
+        self._rgt = (u - W / 2) / np.float32(fx) * self._fwd              # + = right
+        # background above the horizon (flat room-like colors with a gradient)
+        self._bg = np.repeat(np.repeat(np.linspace(170, 120, H).astype(np.uint8)[:, None, None], W, 1), 3, 2)
+        self._noise = self.rng.normal(0, 3, (H + 64, W + 64)).astype(np.float32)
 
     def _camera_pos(self):
         return self.pos + CAM_FWD * np.array([math.cos(self.yaw), math.sin(self.yaw)])
@@ -144,15 +158,14 @@ class Sim:
         wy = cam[1] + self._fwd * s + self._rgt * c
         px = ((wx - self.track.x0) / RES).astype(np.float32)
         py = ((wy - self.track.y0) / RES).astype(np.float32)
-        floor = cv2.remap(self.track.img, px, py, cv2.INTER_LINEAR, borderValue=120)
-        # grayscale pipeline (all 3 channels were identical), expanded to BGR at the end
-        gray = np.where(self._below, floor, self._bg_gray)
-        gray = cv2.GaussianBlur(gray, (5, 5), 0)
-        # realism: brightness jitter and noise
+        img = self._bg.copy()
+        img[self._top:] = cv2.remap(self.track.img, px, py, cv2.INTER_LINEAR, borderValue=(120, 120, 120))
+        img = cv2.GaussianBlur(img, (5, 5), 0)
+        # realism: brightness jitter and noise (a random window of one big noise image)
         gain = 0.92 + 0.08 * self.rng.random()
-        noise = self.rng.standard_normal(gray.shape, dtype=np.float32) * 3.0
-        gray = cv2.convertScaleAbs(gray.astype(np.float32) * gain + noise)
-        return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+        a, b = self.rng.integers(0, 64, 2)
+        noise = cv2.merge([self._noise[a:a + H, b:b + W]] * 3)
+        return cv2.convertScaleAbs(cv2.scaleAdd(img.astype(np.float32), gain, noise))
 
     def step(self, wheel, speed):
         wheel = min(100.0, max(0.0, wheel))
@@ -166,14 +179,19 @@ class Sim:
         self.pos = self.pos + self.v * dt * np.array([math.cos(self.yaw), math.sin(self.yaw)])
         self.travelled += self.v * dt
         self.t += dt
-        idx, lat = self.track.nearest(self.pos)
-        n = len(self.track.lane_center)
+        idx, lat = self.track.nearest(self.pos, self._last_idx)
+        n = len(self.track.center)
         if self._last_idx > 0.9 * n and idx < 0.1 * n:
             self.laps += 1
+        elif self._last_idx < 0.1 * n and idx > 0.9 * n:
+            self.laps -= 1                                  # rolled back over the line
         self._last_idx = idx
         self.progress = idx
-        self.max_lat = max(self.max_lat, abs(lat))
-        self.lateral = lat
-        if abs(lat) > LANE_W / 2 - 0.5:            # wheels over the line
+        self.lateral = lat - self.target
+        self.max_lat = max(self.max_lat, abs(self.lateral))
+        front = self.pos + self.WHEELBASE * np.array([math.cos(self.yaw), math.sin(self.yaw)])
+        worst = max(abs(lat), abs(self.track.nearest(front, idx)[1]))
+        self.edge_gap = self.track.lane - CAR_W / 2 - worst  # cm left between the car body and an outer line
+        if self.edge_gap < 0:
             self.off_track = True
         return self.off_track

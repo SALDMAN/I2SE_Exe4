@@ -1,6 +1,12 @@
-"""Race run in the simulator: as many laps as possible in 60 s."""
+"""Race run in the simulator: as many laps as possible in 60 s.
+
+  python go.py                          # white board 1, live window
+  python go.py pink pink --headless     # other boards: board1 board2 pink oval; colors: white pink dark
+"""
 import sys
 from run_sim import run
 
 if __name__ == "__main__":
-    print(run(laps=100, max_time=60, show="--headless" not in sys.argv, max_speed=100, min_speed=95))
+    a = [x for x in sys.argv[1:] if not x.startswith("--")]
+    print(run(laps=100, max_time=60, show="--headless" not in sys.argv, max_speed=100, min_speed=60,
+              track=a[0] if a else "board1", colors=a[1] if len(a) > 1 else "white"))

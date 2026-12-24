@@ -4,7 +4,7 @@ from fpv.detector import LaneResult
 
 
 def res(err, conf=1.0):
-    return LaneResult(np.zeros((5, 2)), err, 0.0, conf)
+    return LaneResult(np.zeros((5, 2)), err, conf)
 
 
 def test_steers_toward_lane():

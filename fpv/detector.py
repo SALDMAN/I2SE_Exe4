@@ -15,7 +15,8 @@ W, H = 848, 478                       # all geometry below is for this frame siz
 HORIZON, HFOV_DEG, CAM_H = 0.53, 100.0, 5.4       # camera, same values as the simulator (cm)
 F = (W / 2) / math.tan(math.radians(HFOV_DEG / 2))
 CY = HORIZON * H
-ROW = 382                             # image row where `error` and `dash_x` are measured
+ROW = 382                             # image row where `dash_x` is measured
+CAM_FWD, LOOKAHEAD = 6.0, 18.0        # cm, camera in front of the rear axle; distance of the point we steer at
 
 CELL = 0.25                           # cm per pixel of the top view
 X_MAX, Z_MIN, Z_MAX = 32.0, 8.0, 40.0
@@ -32,8 +33,7 @@ LANE_MIN, LANE_MAX = 7.0, 17.0        # cm; the white board has about 9, the pri
 @dataclass
 class LaneResult:
     points: np.ndarray            # (N,2) image points of the line to follow, near -> far
-    error: float                  # lateral error at ROW, -1..1 (+ = line is to the right)
-    heading: float                # dx/dy of that line in the image at ROW
+    error: float                  # sine of the angle to the line's point LOOKAHEAD cm in front, -1..1 (+ = right)
     confidence: float             # 0..1, share of the expected lines really seen
     boundaries: list = field(default_factory=list)   # image polylines of the two solid lines
     dash_x: float = 0.0           # x of the dashed line at ROW
@@ -209,12 +209,10 @@ class LaneDetector:
 
     def _result(self, sx, sy):
         if self.fit is None:
-            return LaneResult(np.zeros((0, 2)), 0.0, 0.0, 0.0)
+            return LaneResult(np.zeros((0, 2)), 0.0, 0.0)
         p, w = self.fit[:3], self.fit[3]
-        x_t, slope = self._at_row(p, self.offset * w)
         line = [self._polyline(p, o, sx, sy) for o in (self.offset * w, -w, w)]
-        return LaneResult(line[0], float(np.clip((x_t - W / 2) / (W / 2), -1, 1)), slope, self.conf,
-                          line[1:], self._at_row(p, 0.0)[0] * sx)
+        return LaneResult(line[0], self._aim(p, self.offset * w), self.conf, line[1:], self._dash_x(p) * sx)
 
     @staticmethod
     def _polyline(p, side, sx, sy):
@@ -224,18 +222,25 @@ class LaneDetector:
         return np.stack([u * sx, v * sy], 1)
 
     @staticmethod
-    def _at_row(p, side):
-        """x and dx/dy of a line where it crosses ROW (nearest approach if it does not)."""
-        x, z = _arc(p, side, np.arange(-30.0, 30.0, 0.5))
-        ok = z > 3
-        x, z = x[ok], z[ok]
-        g = np.abs(z - Z_REF)
-        i = int(np.argmin(g + 0.02 * np.abs(x)))
+    def _aim(p, side):
+        x, z = _arc(p, side, np.arange(-20.0, 40.0, 0.5))
+        z = z + CAM_FWD
+        dist = np.hypot(x, z)
+        i = int(np.argmin(dist))                                           # closest point, then go forward
+        i += int(np.argmax(dist[i:] >= LOOKAHEAD)) if dist[-1] >= LOOKAHEAD else len(dist) - 1 - i
+        return float(x[i] / max(dist[i], 1e-6))
+
+    @staticmethod
+    def _dash_x(p):
+        """x of the dashed line where it crosses ROW (nearest approach if it does not)."""
+        x, z = _arc(p, 0.0, np.arange(-30.0, 30.0, 0.5))
+        x, z = x[z > 3], z[z > 3]
+        i = int(np.argmin(np.abs(z - Z_REF) + 0.02 * np.abs(x)))
         i = min(max(i, 1), len(x) - 2)
         u, v = _to_image(x[i - 1:i + 2], z[i - 1:i + 2])
         dv = v[2] - v[0]
-        slope = (u[2] - u[0]) / dv if abs(dv) > 1e-3 else 0.0
-        return float(u[1] + (ROW - v[1]) * np.clip(slope, -8, 8)), float(np.clip(slope, -8, 8))
+        slope = np.clip((u[2] - u[0]) / dv, -8, 8) if abs(dv) > 1e-3 else 0.0
+        return float(u[1] + (ROW - v[1]) * slope)
 
 
 def draw_overlay(frame, res, wheel, speed):

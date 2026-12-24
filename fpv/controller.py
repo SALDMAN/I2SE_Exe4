@@ -3,8 +3,10 @@ import numpy as np
 
 
 class Controller:
-    def __init__(self, kp=70.0, kh=25.0, kd=20.0, max_speed=70.0, min_speed=35.0, smooth=0.5):
-        self.kp, self.kh, self.kd = kp, kh, kd
+    """Steers at the point of the line a fixed distance ahead ("pure pursuit"), slower in bends."""
+
+    def __init__(self, kp=120.0, kd=20.0, max_speed=70.0, min_speed=35.0, smooth=0.3):
+        self.kp, self.kd = kp, kd
         self.max_speed, self.min_speed = max_speed, min_speed
         self.smooth = smooth
         self.prev_err = 0.0
@@ -12,18 +14,16 @@ class Controller:
         self.speed = min_speed
 
     def step(self, res):
-        if res.confidence == 0.0 and len(res.points) == 0:
+        if res.confidence == 0.0:
             # lost the lane: keep steering, slow down
             self.speed = self.min_speed
             return self.wheel, self.speed
-        d_err = res.error - self.prev_err
+        raw = 50.0 + self.kp * res.error + self.kd * (res.error - self.prev_err)
         self.prev_err = res.error
-        raw = 50.0 + self.kp * res.error + self.kh * res.heading + self.kd * d_err
-        raw = float(np.clip(raw, 0, 100))
-        self.wheel = self.smooth * self.wheel + (1 - self.smooth) * raw
+        self.wheel = float(self.smooth * self.wheel + (1 - self.smooth) * np.clip(raw, 0, 100))
         turn = abs(self.wheel - 50) / 50.0
         target = self.max_speed - (self.max_speed - self.min_speed) * min(1.0, turn * 1.5)
         if res.confidence < 0.4:
             target = min(target, self.min_speed)
-        self.speed = 0.7 * self.speed + 0.3 * target
-        return float(np.clip(self.wheel, 0, 100)), float(np.clip(self.speed, 0, 100))
+        self.speed = float(np.clip(0.7 * self.speed + 0.3 * target, 0, 100))
+        return self.wheel, self.speed

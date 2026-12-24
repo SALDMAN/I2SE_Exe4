@@ -1,7 +1,24 @@
-"""Try controller settings in the simulator and print laps / lane departure for each."""
+"""Try controller settings in the simulator on every board; a setting is good only if no run leaves the road."""
+from concurrent.futures import ProcessPoolExecutor
+from itertools import product
 from run_sim import run
 
+SETTINGS = [dict(max_speed=mx, min_speed=mn, kp=kp) for mx, mn in ((100, 60), (100, 80), (100, 95)) for kp in (100, 120, 150)]
+BOARDS = [("board1", "white"), ("board2", "white"), ("pink", "pink"), ("board1", "dark")]
+
+
+def one(job):
+    s, (track, colors), seed = job
+    return run(laps=100, max_time=60, record=False, track=track, colors=colors, seed=seed, **s)
+
+
 if __name__ == "__main__":
-    for mx, mn, kp, kd in [(100, 60, 70, 20), (100, 70, 70, 20), (100, 80, 60, 25), (100, 100, 70, 20), (100, 70, 90, 30)]:
-        r = run(laps=100, max_time=30, record=False, max_speed=mx, min_speed=mn, kp=kp, kd=kd)
-        print(mx, mn, kp, kd, r["laps"], r["off_track"], round(r["max_lateral_cm"], 2), r["time"], flush=True)
+    jobs = list(product(SETTINGS, BOARDS, (0, 1, 2)))
+    with ProcessPoolExecutor(6) as pool:
+        results = list(pool.map(one, jobs))
+    n = len(BOARDS) * 3
+    for i, s in enumerate(SETTINGS):
+        r = results[i * n:(i + 1) * n]
+        print(s, "laps", min(x["laps"] for x in r), "-", max(x["laps"] for x in r),
+              "| off track:", sum(x["off_track"] for x in r), "of", n,
+              "| closest to a line: %.1f cm" % min(x["min_edge_gap_cm"] for x in r), flush=True)
