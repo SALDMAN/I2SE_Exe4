@@ -1,67 +1,85 @@
-"""Phase 2: drive the REAL car with the same detector + controller as the simulator.
+"""Drive the REAL car with the same detector + controller as the simulator.
 
   python run_car.py                         # DRY RUN: reads camera, shows overlay, sends NOTHING
   python run_car.py --go                    # really sends commands (gentle: speed cap 25 %)
   python run_car.py --go --max-speed 40 --min-speed 25
+  python run_car.py --url Ex4_FPV/5.mp4     # practise on a recorded video, no car needed
 
-Safety: dry-run by default, speed capped, car stops if frames stop arriving or the lane is
-lost for too long, and always stops on exit.  Press q in the window to stop.
-Connect your computer to the car's Wi-Fi first.  Keep a hand near the car / power switch.
+Stops by itself: no new picture for 0.5 s, road not seen for 1 s, time is up, or the program ends.
+Press q in the window to stop.  Connect to the car's Wi-Fi first and keep a hand near the car.
+Every run is saved in out/: original video, overlay video and CSV.
 """
 import argparse
 import time
 import cv2
-from fpv.detector import LaneDetector, draw_overlay
+from fpv.car import RTSP_URL, RealCar
 from fpv.controller import Controller
-from fpv.car import RealCar, RTSP_URL, THROTTLE_MAX
+from fpv.live import DriveLoop, LatestFrame
+from fpv.recorder import Recorder
 
-LOST_LIMIT_S = 1.0     # lane not detected this long -> stop
-FRAME_TIMEOUT_S = 0.5  # no new frame this long -> stop
+
+def percent(text):
+    v = float(text)
+    if not 0 <= v <= 100:
+        raise argparse.ArgumentTypeError("must be between 0 and 100")
+    return v
+
+
+def steer_limit(text):
+    v = float(text)
+    if not 0 <= v <= 50:
+        raise argparse.ArgumentTypeError("must be between 0 and 50")
+    return v
+
+
+def parser():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--go", action="store_true", help="actually send commands to the car")
+    ap.add_argument("--url", default=RTSP_URL, help="camera address or a video file")
+    ap.add_argument("--max-speed", type=percent, default=25.0)
+    ap.add_argument("--min-speed", type=percent, default=15.0)
+    ap.add_argument("--max-steer", type=steer_limit, default=50.0, help="wheel stays within 50 +/- this")
+    ap.add_argument("--target", choices=["left", "middle", "right"], default="middle")
+    ap.add_argument("--time", type=float, default=60.0, help="seconds to drive")
+    ap.add_argument("--out", default="out")
+    return ap
+
+
+def build(a):
+    camera, t0 = LatestFrame(a.url), time.monotonic()
+    while camera.frame is None:
+        time.sleep(0.05)
+        if camera.ended or time.monotonic() - t0 > 10:
+            raise SystemExit(f"{a.url} opened but sends no picture.")
+    h, w = camera.frame.shape[:2]
+    name = time.strftime("car_%Y%m%d_%H%M%S")
+    print("LIVE: sending to the car" if a.go else "DRY RUN: nothing is sent (use --go)")
+    print(f"recording to {a.out}/{name}_*.mp4 and .csv")
+    return DriveLoop(camera, RealCar(dry_run=not a.go),
+                     Controller(max_speed=a.max_speed, min_speed=min(a.min_speed, a.max_speed)),
+                     Recorder(a.out, name, camera.fps, (w, h)), a.target, a.max_steer)
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--go", action="store_true", help="actually send commands to the car")
-    ap.add_argument("--url", default=RTSP_URL)
-    ap.add_argument("--max-speed", type=float, default=25.0)
-    ap.add_argument("--min-speed", type=float, default=15.0)
-    ap.add_argument("--time", type=float, default=60.0)
+    ap = parser()
     ap.add_argument("--no-window", action="store_true")
     a = ap.parse_args()
-
-    cap = cv2.VideoCapture(a.url)
-    if not cap.isOpened():
-        raise SystemExit(f"Cannot open camera stream {a.url}. Are you on the car's Wi-Fi?")
-    det = LaneDetector()
-    ctl = Controller(max_speed=a.max_speed, min_speed=a.min_speed)
-    car = RealCar(dry_run=not a.go, throttle_max=THROTTLE_MAX)
-    print("LIVE: sending to the car" if a.go else "DRY RUN: nothing is sent (use --go)")
-    t0 = last_ok = last_frame = time.time()
+    loop, state = build(a), None
+    loop.start(duration=a.time)
     try:
-        while time.time() - t0 < a.time:
-            ok, frame = cap.read()
-            now = time.time()
-            if not ok:
-                if now - last_frame > FRAME_TIMEOUT_S:
-                    car.send(50, 0)
-                continue
-            last_frame = now
-            res = det.detect(frame)
-            if res.confidence > 0 or len(res.points) > 0:
-                last_ok = now
-            if now - last_ok > LOST_LIMIT_S:
-                wheel, speed = 50.0, 0.0
-                print("lane lost -> stopped")
-            else:
-                wheel, speed = ctl.step(res)
-            car.send(wheel, speed)
+        while loop.running and not loop.camera.ended:
+            loop.camera.wait()
+            _, overlay, _, _, new_state = loop.tick()
+            if new_state != state:
+                state = new_state
+                print(state)
             if not a.no_window:
-                cv2.imshow("car (q to stop)", draw_overlay(frame, res, wheel, speed))
+                cv2.imshow("car (q to stop)", overlay)
                 if cv2.waitKey(1) == ord("q"):
                     break
     finally:
-        car.close()
-        cap.release()
+        loop.close()
+        loop.camera.close()
         cv2.destroyAllWindows()
         print("stopped")
 

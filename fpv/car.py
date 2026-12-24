@@ -48,12 +48,18 @@ class RealCar:
     def __init__(self, dry_run=True, throttle_max=THROTTLE_MAX, ip=CAR_IP, port=CONTROL_PORT):
         self.dry_run, self.throttle_max, self.addr = dry_run, throttle_max, (ip, port)
         self.sock = None if dry_run else socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.last_packet = None
+        self.last_packet, self.connected = None, True
 
     def send(self, wheel, speed):
         self.last_packet = build_packet(wheel_to_byte(wheel), speed_to_byte(speed, self.throttle_max))
         if not self.dry_run:
-            self.sock.sendto(bytes(self.last_packet), self.addr)
+            try:
+                self.sock.sendto(bytes(self.last_packet), self.addr)
+                self.connected = True
+            except OSError as e:                 # Wi-Fi dropped: keep trying, the next packet may get through
+                if self.connected:
+                    print("cannot reach the car:", e)
+                self.connected = False
         return self.last_packet
 
     def stop(self):
