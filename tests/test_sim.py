@@ -22,3 +22,19 @@ def test_off_track_is_noticed():
     while not sim.step(100, 50):
         assert sim.t < 10
     assert sim.off_track
+
+
+def test_delay_makes_commands_arrive_late():
+    from fpv.sim import Sim, Track
+    sim = Sim(track=Track("board1"), delay=0.2)
+    for _ in range(5):
+        sim.step(50, 100)
+    assert sim.travelled == 0
+    sim.step(50, 100)
+    assert sim.travelled > 0
+
+
+@pytest.mark.parametrize("track,colors", [("board1", "white"), ("board2", "white"), ("pink", "pink"), ("board1", "dark")])
+def test_one_lap_with_a_late_picture_and_a_wrong_guess_of_the_delay(track, colors):
+    r = run(laps=1, record=False, track=track, colors=colors, max_speed=80, min_speed=50, delay=0.4, assumed_delay=0.3)
+    assert r["laps"] == 1 and not r["off_track"] and r["time"] < 60

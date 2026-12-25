@@ -3,6 +3,7 @@ import threading
 import time
 import cv2
 from fpv.detector import LaneDetector, W, draw_overlay
+from fpv.motion import Motion
 
 NO_VIDEO_S = 0.5       # newest frame older than this -> stop
 LANE_LOST_S = 1.0      # road not seen for this long -> stop
@@ -66,7 +67,8 @@ class LatestFrame:
 class DriveLoop:
     """Call tick() at least 20 times a second. Drives only between start() and stop()."""
 
-    def __init__(self, camera, car, controller, recorder=None, target="middle", max_steer=50.0):
+    def __init__(self, camera, car, controller, recorder=None, target="middle", max_steer=50.0, motion=None):
+        self.motion = motion or Motion(0.0)
         self.camera, self.car, self.controller, self.recorder = camera, car, controller, recorder
         self.detector, self.max_steer = LaneDetector(target), max_steer
         self.running, self.end, self.last_seen = False, None, 0.0
@@ -100,6 +102,7 @@ class DriveLoop:
                 self.running = False
             self.wheel, self.speed, self.state = self._decide(now, age, is_new)
             self.car.send(self.wheel, self.speed)
+            self.motion.sent(self.wheel, self.speed, now)
             if is_new:
                 self.overlay = draw_overlay(frame, self.result, self.wheel, self.speed)
                 if self.recorder and self.running:
@@ -115,7 +118,7 @@ class DriveLoop:
             return 50.0, 0.0, "lane_lost"
         if not is_new and self.state == "driving":
             return self.wheel, self.speed, "driving"
-        wheel, speed = self.controller.step(self.result)
+        wheel, speed = self.controller.step(self.motion.correct(self.result, now))
         return min(50 + self.max_steer, max(50 - self.max_steer, wheel)), speed, "driving"
 
     def close(self):

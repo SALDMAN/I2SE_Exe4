@@ -4,8 +4,9 @@
   python run_web.py --go                    # Start really drives the car
   python run_web.py --url Ex4_FPV/5.mp4     # try it on a recorded video
 
-Then open the printed address on a phone that is on the same Wi-Fi.
-Anyone on that Wi-Fi can press the buttons.
+The car accepts only one device on its Wi-Fi: this computer.  So connect the phone to the computer, not to the car:
+with a USB cable (phone: USB tethering / personal hotspot) or through the computer's own hotspot.  Then open the
+printed address on the phone.  Anyone on that network can press the buttons.
 """
 import json
 import socket
@@ -13,6 +14,7 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import cv2
+from fpv.car import CAR_IP
 from run_car import build, parser
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -148,14 +150,25 @@ class App:
         self.reply(h, 200)
 
 
-def my_address():
-    """This computer's address on the current network (no data is sent)."""
+def my_addresses():
+    """This computer's addresses on all its networks (no data is sent)."""
+    found = []
+    try:
+        found += socket.gethostbyname_ex(socket.gethostname())[2]
+    except OSError:
+        pass
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         try:
-            s.connect(("172.16.11.1", 9))
-            return s.getsockname()[0]
+            s.connect(("8.8.8.8", 9))
+            found.append(s.getsockname()[0])
         except OSError:
-            return "127.0.0.1"
+            pass
+    return found
+
+
+def phone_addresses(found):
+    """The phone cannot use the car's network or this computer's internal address."""
+    return sorted({a for a in found if not a.startswith(("127.", CAR_IP.rsplit(".", 1)[0] + "."))})
 
 
 def main():
@@ -163,7 +176,9 @@ def main():
     ap.add_argument("--port", type=int, default=8000)
     a = ap.parse_args()
     app = App(build(a), a.port, duration=a.time)
-    print(f"open on the phone:  http://{my_address()}:{app.port}    (Ctrl+C to quit)")
+    print(f"open on this computer:  http://localhost:{app.port}    (Ctrl+C to quit)")
+    for address in phone_addresses(my_addresses()):
+        print(f"open on the phone:      http://{address}:{app.port}")
     app.run_in_background()
     try:
         while app.driver.is_alive():

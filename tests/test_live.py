@@ -153,3 +153,53 @@ def test_bad_limits_are_refused_on_the_command_line():
     for bad in (["--max-steer", "80"], ["--max-speed", "101"], ["--max-speed", "x"]):
         with pytest.raises(SystemExit):
             parser().parse_args(bad)
+
+
+def test_the_motion_estimate_hears_everything_that_is_sent():
+    from fpv.motion import Motion
+    loop = make(motion=Motion(0.3))
+    for t in np.arange(0.05, 2, 0.05):
+        loop.tick(t)
+    assert loop.motion.moved(2)[1] > 0.5
+    loop.camera.age = 1.0                                # video freezes: the car is told to stop
+    for t in np.arange(2, 5, 0.05):
+        loop.tick(t)
+    assert loop.motion.moved(5)[1] < 0.1
+
+
+def test_steers_from_where_the_car_is_now():
+    from fpv.motion import Motion
+    seen = []
+
+    class Spy(Controller):
+        def step(self, res):
+            seen.append(res)
+            return super().step(res)
+    loop = DriveLoop(FakeCamera(), RealCar(dry_run=True), Spy(max_speed=80, min_speed=50), motion=Motion(0.3))
+    loop.start(now=0.0)
+    for t in np.arange(0.05, 2, 0.05):
+        loop.tick(t)
+    assert seen[-1].ground[0, 1] < seen[0].ground[0, 1] - 3
+
+
+def test_power_changes_what_full_speed_means(tmp_path):
+    from run_car import build, parser
+    assert RealCar(power=16).send(50, 100)[10] == 0x90
+    assert RealCar(power=48).send(50, 100)[10] == 0xB0
+    video = Recorder(str(tmp_path), "in", 25, (848, 478))
+    for _ in range(50):
+        video.write(ROAD, ROAD, 50, 0)
+    video.close()
+    loop = build(parser().parse_args(["--url", str(tmp_path / "in_original.mp4"), "--out", str(tmp_path),
+                                      "--power", "40", "--delay", "0.25", "--top-speed", "20"]))
+    loop.close()
+    loop.camera.close()
+    assert loop.car.dry_run and loop.car.power == 40 and (loop.motion.delay, loop.motion.top_speed) == (0.25, 20)
+
+
+def test_unsafe_power_and_delay_are_refused():
+    from run_car import parser
+    for bad in (["--power", "128"], ["--power", "0"], ["--power", "-5"], ["--delay", "-1"], ["--delay", "nan"],
+                ["--delay", "2"], ["--top-speed", "0"], ["--top-speed", "nan"]):
+        with pytest.raises(SystemExit):
+            parser().parse_args(bad)

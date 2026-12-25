@@ -1,27 +1,39 @@
-"""Try controller settings in the simulator on every board; a setting is good only if no run leaves the road.
+"""Try speeds in the simulator with a late picture; a setting is good only if no run leaves the road.
 
-Takes several minutes per setting; prints each one when it is done.
+  python sweep.py            # all settings, several minutes each
+  python sweep.py 80 50      # one setting: top speed, speed in bends
+
+The driving always believes the picture is 0.3 s late and the car does 45 cm/s at 100 %.  A full race with the
+truth, then one lap for each way that belief can be wrong.
 """
+import sys
 from concurrent.futures import ProcessPoolExecutor
 from itertools import product
+import cv2
 from run_sim import run
 
-SETTINGS = [dict(max_speed=mx, min_speed=mn, kp=kp) for mx, mn in ((100, 60), (100, 80), (100, 95)) for kp in (100, 120, 150)]
+SETTINGS = [(80, 50), (90, 50), (100, 60)]
+CASES = {"as expected": dict(delay=0.3, laps=100), "delay 0.2 s": dict(delay=0.2), "delay 0.4 s": dict(delay=0.4),
+         "car 20 % slower": dict(delay=0.3, top_speed=36.0), "car 20 % faster": dict(delay=0.3, top_speed=54.0)}
 BOARDS = [("board1", "white"), ("board2", "white"), ("pink", "pink"), ("board1", "dark")]
 
 
 def one(job):
-    s, (track, colors), seed = job
-    return run(laps=100, max_time=60, record=False, track=track, colors=colors, seed=seed, **s)
+    cv2.setNumThreads(1)
+    (mx, mn), case, (track, colors), seed = job
+    return run(max_time=60, record=False, track=track, colors=colors, seed=seed, max_speed=mx, min_speed=mn,
+               assumed_delay=0.3, **CASES[case])
 
 
 if __name__ == "__main__":
-    jobs = list(product(SETTINGS, BOARDS, (0, 1, 2)))
+    settings = [tuple(map(float, sys.argv[1:3]))] if len(sys.argv) > 2 else SETTINGS
     n = len(BOARDS) * 3
-    with ProcessPoolExecutor(6) as pool:
-        results = pool.map(one, jobs)
-        for s in SETTINGS:
+    with ProcessPoolExecutor(8) as pool:
+        results = pool.map(one, product(settings, CASES, BOARDS, (0, 1, 2)))
+        for s, case in product(settings, CASES):
             r = [next(results) for _ in range(n)]
-            print(s, "laps", min(x["laps"] for x in r), "-", max(x["laps"] for x in r),
+            laps = [t for x in r for t in x["lap_times"]] or [0]
+            print(s, case, "| laps", min(x["laps"] for x in r), "-", max(x["laps"] for x in r),
+                  "| lap time %.1f - %.1f s" % (min(laps), max(laps)),
                   "| off track:", sum(x["off_track"] for x in r), "of", n,
                   "| closest to a line: %.1f cm" % min(x["min_edge_gap_cm"] for x in r), flush=True)

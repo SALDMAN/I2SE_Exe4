@@ -37,6 +37,7 @@ class LaneResult:
     confidence: float             # 0..1, share of the expected lines really seen
     boundaries: list = field(default_factory=list)   # image polylines of the two solid lines
     dash_x: float = 0.0           # x of the dashed line at ROW
+    ground: np.ndarray = None     # (N,2) the line to follow on the ground: cm right of and ahead of the rear axle
 
 
 def _to_image(x, z):
@@ -51,6 +52,14 @@ def _arc(p, side, s):
     x = d * np.cos(a) + (np.cos(a) - np.cos(t)) / k + side * np.cos(t)
     z = Z_REF - d * np.sin(a) + (np.sin(t) - np.sin(a)) / k - side * np.sin(t)
     return x, z
+
+
+def aim(ground):
+    """Sine of the angle to the point of the line LOOKAHEAD cm in front of the rear axle (+ = right)."""
+    dist = np.hypot(*ground.T)
+    i = int(np.argmin(dist))                                               # closest point, then go forward
+    i += int(np.argmax(dist[i:] >= LOOKAHEAD)) if dist[-1] >= LOOKAHEAD else len(dist) - 1 - i
+    return float(ground[i, 0] / max(dist[i], 1e-6))
 
 
 class LaneDetector:
@@ -212,7 +221,9 @@ class LaneDetector:
             return LaneResult(np.zeros((0, 2)), 0.0, 0.0)
         p, w = self.fit[:3], self.fit[3]
         line = [self._polyline(p, o, sx, sy) for o in (self.offset * w, -w, w)]
-        return LaneResult(line[0], self._aim(p, self.offset * w), self.conf, line[1:], self._dash_x(p) * sx)
+        x, z = _arc(p, self.offset * w, np.arange(-20.0, 40.0, 0.5))
+        ground = np.stack([x, z + CAM_FWD], 1)
+        return LaneResult(line[0], aim(ground), self.conf, line[1:], self._dash_x(p) * sx, ground)
 
     @staticmethod
     def _polyline(p, side, sx, sy):
@@ -220,15 +231,6 @@ class LaneDetector:
         ok = z > Z_MIN
         u, v = _to_image(x[ok], z[ok])
         return np.stack([u * sx, v * sy], 1)
-
-    @staticmethod
-    def _aim(p, side):
-        x, z = _arc(p, side, np.arange(-20.0, 40.0, 0.5))
-        z = z + CAM_FWD
-        dist = np.hypot(x, z)
-        i = int(np.argmin(dist))                                           # closest point, then go forward
-        i += int(np.argmax(dist[i:] >= LOOKAHEAD)) if dist[-1] >= LOOKAHEAD else len(dist) - 1 - i
-        return float(x[i] / max(dist[i], 1e-6))
 
     @staticmethod
     def _dash_x(p):

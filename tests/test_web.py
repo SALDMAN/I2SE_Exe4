@@ -99,3 +99,9 @@ def test_bend_speed_comes_back_after_the_slider_was_at_zero(app):
     call(app, "/speed", b"max=0")
     call(app, "/speed", b"max=40")
     assert app.loop.controller.min_speed == 15
+
+
+def test_addresses_for_the_phone_leave_out_the_cars_network():
+    from run_web import phone_addresses
+    assert phone_addresses(["127.0.0.1", "172.16.11.5", "192.168.137.1", "172.20.10.2", "192.168.137.1"]) == \
+        ["172.20.10.2", "192.168.137.1"]

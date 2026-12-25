@@ -12,24 +12,23 @@ Every run is saved in out/: original video, overlay video and CSV.
 import argparse
 import time
 import cv2
-from fpv.car import RTSP_URL, RealCar
+from fpv.car import POWER, RTSP_URL, RealCar, power_steps
 from fpv.controller import Controller
 from fpv.live import DriveLoop, LatestFrame
+from fpv.motion import Motion
 from fpv.recorder import Recorder
 
 
-def percent(text):
-    v = float(text)
-    if not 0 <= v <= 100:
-        raise argparse.ArgumentTypeError("must be between 0 and 100")
-    return v
+def between(low, high):
+    def number(text):
+        v = float(text)
+        if not low <= v <= high:
+            raise argparse.ArgumentTypeError(f"must be between {low} and {high}")
+        return v
+    return number
 
 
-def steer_limit(text):
-    v = float(text)
-    if not 0 <= v <= 50:
-        raise argparse.ArgumentTypeError("must be between 0 and 50")
-    return v
+percent, steer_limit = between(0, 100), between(0, 50)
 
 
 def parser():
@@ -39,6 +38,11 @@ def parser():
     ap.add_argument("--max-speed", type=percent, default=25.0)
     ap.add_argument("--min-speed", type=percent, default=15.0)
     ap.add_argument("--max-steer", type=steer_limit, default=50.0, help="wheel stays within 50 +/- this")
+    ap.add_argument("--power", type=power_steps, default=POWER,
+                    help="motor strength at speed 100, 1-127; raise in small steps")
+    ap.add_argument("--delay", type=between(0, 1), default=0.3, help="seconds the picture arrives late")
+    ap.add_argument("--top-speed", type=between(1, 200), default=15.0,
+                    help="cm/s at speed 100 with this --power (see docs/test_guide.md)")
     ap.add_argument("--target", choices=["left", "middle", "right"], default="middle")
     ap.add_argument("--time", type=float, default=60.0, help="seconds to drive")
     ap.add_argument("--out", default="out")
@@ -55,9 +59,10 @@ def build(a):
     name = time.strftime("car_%Y%m%d_%H%M%S")
     print("LIVE: sending to the car" if a.go else "DRY RUN: nothing is sent (use --go)")
     print(f"recording to {a.out}/{name}_*.mp4 and .csv")
-    return DriveLoop(camera, RealCar(dry_run=not a.go),
+    return DriveLoop(camera, RealCar(dry_run=not a.go, power=a.power),
                      Controller(max_speed=a.max_speed, min_speed=min(a.min_speed, a.max_speed)),
-                     Recorder(a.out, name, camera.fps, (w, h)), a.target, a.max_steer)
+                     Recorder(a.out, name, camera.fps, (w, h)), a.target, a.max_steer,
+                     Motion(a.delay, a.top_speed))
 
 
 def main():

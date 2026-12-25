@@ -112,8 +112,9 @@ class Sim:
     STEER_TAU = 0.12      # s, steering servo lag
     SPEED_TAU = 0.25      # s, motor lag
 
-    def __init__(self, fps=25.0, seed=0, track=None, target="middle"):
-        self.track = track or Track()
+    def __init__(self, fps=25.0, seed=0, track=None, target="middle", delay=0.0, top_speed=MAX_SPEED):
+        self.track, self.top_speed = track or Track(), top_speed
+        self.late = round(delay * fps)                      # steps before a command reaches the car; like a late picture
         self.target = {"left": 0.5, "middle": 0.0, "right": -0.5}[target] * self.track.lane   # + = left
         self.dt = 1.0 / fps
         self.fps = fps
@@ -128,6 +129,7 @@ class Sim:
         self.yaw = math.atan2(*tr.tangent[i0][::-1])
         self.steer = 0.0
         self.v = 0.0
+        self._waiting = [(50.0, 0.0)] * self.late
         self.t = 0.0
         self.laps = 0
         self.progress = 0
@@ -168,12 +170,14 @@ class Sim:
         return cv2.convertScaleAbs(cv2.scaleAdd(img.astype(np.float32), gain, noise))
 
     def step(self, wheel, speed):
+        self._waiting.append((wheel, speed))
+        wheel, speed = self._waiting.pop(0)
         wheel = min(100.0, max(0.0, wheel))
         speed = min(100.0, max(0.0, speed))
         dt = self.dt
         tgt_steer = (wheel - 50.0) / 50.0 * self.MAX_STEER      # + = right
         self.steer += (tgt_steer - self.steer) * min(1.0, dt / self.STEER_TAU)
-        self.v += (speed / 100.0 * self.MAX_SPEED - self.v) * min(1.0, dt / self.SPEED_TAU)
+        self.v += (speed / 100.0 * self.top_speed - self.v) * min(1.0, dt / self.SPEED_TAU)
         # y points down, so turning right = increasing yaw
         self.yaw += self.v / self.WHEELBASE * math.tan(self.steer) * dt
         self.pos = self.pos + self.v * dt * np.array([math.cos(self.yaw), math.sin(self.yaw)])

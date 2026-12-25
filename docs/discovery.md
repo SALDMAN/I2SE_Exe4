@@ -11,7 +11,7 @@
     on exit it sends stop+center 10 times.
   - Its `video/20260629103348.mp4` (1920x1080, 25 fps, 60 s) shows a lab floor with no lane lines, so it is not used as lane input
     (it only confirms the horizon at ~55 % height).
-  - Mapping implemented in `fpv/car.py` (dry-run by default): Wheel 0..100 -> byte 0x40..0xC0, Speed 0..100 -> 0x80..`THROTTLE_MAX` (0x90, conservative, unverified).
+  - Mapping implemented in `fpv/car.py` (dry-run by default): Wheel 0..100 -> byte 0x40..0xC0, Speed 0..100 -> 0x80 up to 0x80 + `--power` (default 16). First test on the real car: 100 % at power 16 is very slow, and the car accepts only one Wi-Fi device at a time.
 
 ## Observations from sampled frames (`docs/frames/`)
 - Track in the FPV videos: **white board with black lines**: solid black lane edges and a dashed black middle line.

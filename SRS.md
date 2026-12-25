@@ -17,9 +17,10 @@ Students of any background (non-CS): must install and run with `pip install` + o
 | F5 | Drive the simulator autonomously with the same detector + controller, detect lane departure, count laps. |
 | F6 | Save the same three recordings for simulator runs. |
 | F7 | Send Wheel/Speed to the real car (protocol from `my-car-control`), only with an explicit `--go`. |
-| F8 | Phone page: live overlay video, state, Start, Stop, speed limit. No steering by a person. |
+| F8 | Phone page: live overlay video, state, Start, Stop, speed limit. No steering by a person. The phone connects to the computer, because the car accepts one Wi-Fi device. |
 | F9 | Stop the car: newest picture older than 0.5 s, road not seen for 1 s, race time over, or program end. |
 | F10 | Work on every course board: white #1, white #2, pink (dark lines) and the printed mat (light lines). |
+| F11 | Correct for a late picture: steer from where the car is now, using the commands already sent (`--delay`, `--top-speed`). |
 
 ## 4. Non-functional requirements
 | ID | Requirement |
@@ -34,6 +35,7 @@ Students of any background (non-CS): must install and run with `pip install` + o
 - `LaneDetector(target).detect(frame) -> LaneResult(points, error, confidence, boundaries, dash_x)`
 - `Controller.step(LaneResult) -> (wheel, speed)`
 - `Sim.step(wheel, speed)`, `Sim.render() -> BGR frame` (848x478)
+- `Motion(delay, top_speed)`: `.sent(wheel, speed, now)`, `.correct(LaneResult, now) -> LaneResult`
 - `RealCar.send(wheel, speed)`; `DriveLoop.start() / stop() / tick()` for the live car
 
 ## 6. Acceptance criteria
@@ -43,6 +45,7 @@ Students of any background (non-CS): must install and run with `pip install` + o
 4. `pytest` passes.
 5. The dashed line is found within 40 px on >= 90 % of the labelled frames, for each board.
 6. One lap without crossing an outer line on every simulated board, 3 seeds.
+   With the picture 0.3 s late: 60 s races, and laps when the real delay is 0.2 or 0.4 s or the car is 20 % faster or slower.
 7. Real car (not done yet): one full lap in < 60 s on the board chosen in class.
 
 ## 7. Training mechanism & benchmark
