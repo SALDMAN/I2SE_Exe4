@@ -11,7 +11,8 @@ from fpv.sim import Sim
 
 STEP = 0.04            # s, longest step of the motion estimate
 JUMP = 0.3             # the line's `error` cannot change this much between two pictures: another road was found
-REMEMBER_S = 0.8       # how long the remembered road is trusted over the picture
+REMEMBER_S, REMEMBER_CM = 0.8, 12.0      # the remembered road is trusted over the picture for this long and this far,
+FORGET_S = 3.0                           # but never longer than this
 
 
 def _seen_after(ground, moved):
@@ -25,7 +26,7 @@ class Motion:
         self.delay, self.top_speed, self.max_steer = delay, top_speed, math.radians(max_steer)
         self.commands = [(-math.inf, 50.0, 0.0)]        # (time, wheel, speed), the first one is in force at self.time
         self.time, self.steer, self.v = None, 0.0, 0.0  # the car when the newest picture was taken
-        self.road, self.seen = None, -math.inf          # last believed line, as seen from the car at self.time
+        self.road, self.seen, self.since = None, -math.inf, 0.0          # last believed line, as seen from the car at self.time
 
     def sent(self, wheel, speed, now):
         if self.time is None:
@@ -50,11 +51,12 @@ class Motion:
             return res
         moved = self.moved(now)                         # also moves self.road to the newest picture
         good = res.confidence >= 0.4 and (self.road is None or abs(aim(self.road) - aim(res.ground)) < JUMP)
-        if good or now - self.seen > REMEMBER_S:
+        age = now - self.seen
+        if good or age > FORGET_S or (age > REMEMBER_S and self.since > REMEMBER_CM):
             self.road = res.ground if res.confidence >= 0.4 else None
             if self.road is None:
                 return res
-            self.seen = now
+            self.seen, self.since = now, 0.0
         else:
             res = replace(res, confidence=0.3)
         ground = _seen_after(self.road, moved)
@@ -65,6 +67,7 @@ class Motion:
             self.steer, self.v, *moved = self._run(until)
             if self.road is not None:
                 self.road = _seen_after(self.road, moved)
+                self.since += math.hypot(moved[0], moved[1])
             self.time = until
             while len(self.commands) > 1 and self.commands[1][0] <= until:
                 self.commands.pop(0)

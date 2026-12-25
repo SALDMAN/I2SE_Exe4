@@ -11,8 +11,9 @@ can drive as many laps as possible in 1 minute without leaving the lane and **wi
 - Drives the real car over Wi-Fi, with automatic stops, and a phone page with Start / Stop / speed limit.
 - Every run is recorded: original video, overlay video, CSV `time,frame,wheel,speed`.
 
-**Not done yet:** a confirmed lap by the real car. In the first tests it was very slow at the default motor power
-(`--power 16`) and turned too wide for a sharp bend at the default steering (`--steer-power 64`). Both can now be raised.
+**Not done yet:** a confirmed lap by the real car. It is very slow at the default motor power (`--power 16`) and turns too
+wide for sharp bends at the default steering (`--steer-power 64`); both can be raised. In the second test it passed the first sharp
+bend and left the road in the hairpin after it. That is fixed in the simulator and not yet tried on the car.
 Follow [docs/test_guide.md](docs/test_guide.md) for the first drives.
 
 Docs: [SRS.md](SRS.md), [docs/simulation_review.md](docs/simulation_review.md),
@@ -60,9 +61,10 @@ DriveLoop (fpv/live.py) runs this for the real car and decides when to stop.
 - **Controller**: steers at a point of the line 18 cm ahead; slows down in bends.
 - **Late picture**: the video arrives about 0.3 s late. We know which commands were sent since then, so we work out how far
   the car has moved and steer from there. If the detector loses the road in a sharp bend or jumps to another one, the car
-  slowly follows the road it remembers for up to 0.8 s. Set `--delay`, `--top-speed` and `--turn-circle` to
+  slowly follows the road it remembers for a short distance (12 cm, at most 3 s). Set `--delay`, `--top-speed` and `--turn-circle` to
   what you measured.
-- **Next road**: a road behind a solid line is not ours, even when it is easier to see than our own in a sharp bend.
+- **Next road**: a road behind a solid line is not ours, even when it is easier to see than our own in a sharp bend. If only
+  the outer line of our road is still in view, the car follows that one.
 - **Phone page**: the car accepts only one Wi-Fi device, the computer. The phone connects to the computer by USB or hotspot.
 - **Driving line**: the dashed line by default, because it leaves the most room on both sides. `--target left|right`
   drives in one lane.

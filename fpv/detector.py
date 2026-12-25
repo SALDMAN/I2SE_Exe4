@@ -27,7 +27,7 @@ S = np.arange(-9.0, 21.0, 1.5)        # cm along the road, 0 = next to the refer
 WEIGHT = np.where(S > 12, 0.5, 1.0)
 DASH_MAX = 10.5                       # cm; a longer mark is a solid line
 DASH_FILL = 0.55                      # share of the dashed line that is painted, after softening
-BEHIND_LINE = 25.0                     # score lost when a solid line lies between the car and the road
+BEHIND_LINE = 25.0                     # score lost for each solid line between the car and the road
 LANE_MIN, LANE_MAX = 7.0, 17.0        # cm; the white board has about 9, the printed mat about 14.5
 
 
@@ -142,12 +142,12 @@ class LaneDetector:
         ev -= 0.8 * hit_s[3:].sum(0) + 1.0 * (dash[idx[3:]] * seen[3:]).sum(-1).sum(0)
         ev -= 60 * np.abs(p[2])                                            # prefer gentle bends
         ev -= 2.0 * np.maximum(np.abs(p[0]) - 8, 0)                        # the car is on this road, not the next one
-        ev -= BEHIND_LINE * np.minimum(self._line_between(p, solid) / 0.6, 1.0)
+        ev -= BEHIND_LINE * self._lines_between(p, solid)
         return ev, f_dash, hit_s[1:3] / n[1:3], n
 
     @staticmethod
-    def _line_between(p, solid):
-        """Strongest solid line on the way from the car to the nearest visible point of road p."""
+    def _lines_between(p, solid):
+        """Number of solid lines on the way from the car to the nearest visible point of road p."""
         x, z = _arc(p[:3], 0.0, S)
         far = np.hypot(x, z - Z_MIN) + 1e3 * ((z < Z_MIN) | (np.abs(x) * F > z * W / 2))
         i = far.argmin(-1)[..., None]
@@ -155,7 +155,10 @@ class LaneDetector:
         t = np.linspace(0.0, 0.9, 40)
         c = np.clip(np.floor((x * t + X_MAX) / CELL) + 1, 0, BW + 1).astype(np.int32)
         r = np.clip(np.floor((Z_MAX - Z_MIN - (z - Z_MIN) * t) / CELL) + 1, 0, BH + 1).astype(np.int32)
-        return solid[r * (BW + 2) + c].max(-1)
+        on = solid[r * (BW + 2) + c]
+        # the first line counts by its strength, further ones when they are clear
+        more = ((on[..., 1:] > 0.5) & (on[..., :-1] <= 0.5)).sum(-1) - 1
+        return np.minimum(on.max(-1) / 0.6, 1.0) + np.maximum(more, 0)
 
     @staticmethod
     def _seeds(dots):
@@ -202,10 +205,13 @@ class LaneDetector:
             seeds = p[:, np.argsort(ev)[-3:]]
         return float(ev.max()), seeds[:, -1]
 
-    def _confidence(self, p, maps):
+    def _confidence(self, p, maps, known):
+        """Share of the lines in view that are there; a `known` road may be followed by one of its lines alone."""
         _, f_dash, f_side, n = self._score(self._indices(p[:, None]), p[:, None], maps)
         parts = [(f_dash[0], n[0, 0])] + [(f_side[i, 0], n[i + 1, 0]) for i in (0, 1)]
         parts = [(min(1.0, f / 0.8), m) for f, m in parts if m > 5]
+        if len(parts) == 1 and known:
+            return 0.6 * parts[0][0]
         return sum(f * m for f, m in parts) / sum(m for _, m in parts) if len(parts) > 1 else 0.0
 
     # ---- main -----------------------------------------------------------
@@ -217,13 +223,19 @@ class LaneDetector:
         self.n += 1
         lost = self.fit is None or self.conf < 0.4
         cands = []
-        if not lost:
+        if self.fit is not None:                                           # also when lost: it may come back into view
             ev, p = self._search(ch[self.dark], self.fit)
-            cands.append((ev + 4, p, self.dark))                           # small bonus for staying on the same road
+            cands.append((ev + (0 if lost else 4), p, self.dark, True))    # small bonus for staying on the same road
         if lost or self.n % 5 == 0:
-            cands += [(*self._search(ch[d], None), d) for d in ((True, False) if lost else (self.dark,))]
-        _, p, dark = max(cands, key=lambda c: c[0])
-        self.conf = 0.0 if p is None else self._confidence(p, ch[dark][0])
+            cands += [(*self._search(ch[d], None), d, False) for d in ((True, False) if lost else (self.dark,))]
+        kept = []
+        for ev, p, dark, known in (c for c in cands if c[1] is not None):
+            lines = self._lines_between(p[:, None], ch[dark][0][1])[0]
+            conf = self._confidence(p, ch[dark][0], known)
+            # behind two solid lines it is another road; behind one too, as long as our own road is still there
+            if lines < 2 and (known or lines < 0.8 or not (kept and kept[0][3] >= 0.4)):
+                kept.append((ev, p, dark, conf))
+        _, p, dark, self.conf = max(kept, key=lambda c: c[0], default=(0, None, self.dark, 0.0))
         if self.conf >= 0.25:
             self.fit, self.dark = p, dark
         else:

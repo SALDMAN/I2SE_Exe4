@@ -103,3 +103,17 @@ def test_believes_the_new_road_when_it_stays():
 
 def test_memory_ends_when_the_road_stays_lost():
     assert follow_then(LOST, 1.2).confidence == 0
+
+
+def test_a_slow_car_remembers_the_road_longer():
+    m = Motion(0.3, top_speed=10)
+    right = res(AHEAD + (3, 0))
+    for i in range(50):
+        m.sent(50, 50, i * 0.04)
+        m.correct(right, i * 0.04)
+    after = {}
+    for i in range(50, 200):
+        m.sent(50, 50, i * 0.04)
+        after[round((i - 50) * 0.04, 2)] = m.correct(WRONG_ROAD, i * 0.04).error
+    assert after[2.0] > 0                       # 10 cm further: still in the same bend
+    assert after[4.0] < 0                       # but not forever, the car may have been moved by hand
