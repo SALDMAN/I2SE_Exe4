@@ -27,6 +27,7 @@ S = np.arange(-9.0, 21.0, 1.5)        # cm along the road, 0 = next to the refer
 WEIGHT = np.where(S > 12, 0.5, 1.0)
 DASH_MAX = 10.5                       # cm; a longer mark is a solid line
 DASH_FILL = 0.55                      # share of the dashed line that is painted, after softening
+BEHIND_LINE = 25.0                     # score lost when a solid line lies between the car and the road
 LANE_MIN, LANE_MAX = 7.0, 17.0        # cm; the white board has about 9, the printed mat about 14.5
 
 
@@ -141,7 +142,20 @@ class LaneDetector:
         ev -= 0.8 * hit_s[3:].sum(0) + 1.0 * (dash[idx[3:]] * seen[3:]).sum(-1).sum(0)
         ev -= 60 * np.abs(p[2])                                            # prefer gentle bends
         ev -= 2.0 * np.maximum(np.abs(p[0]) - 8, 0)                        # the car is on this road, not the next one
+        ev -= BEHIND_LINE * np.minimum(self._line_between(p, solid) / 0.6, 1.0)
         return ev, f_dash, hit_s[1:3] / n[1:3], n
+
+    @staticmethod
+    def _line_between(p, solid):
+        """Strongest solid line on the way from the car to the nearest visible point of road p."""
+        x, z = _arc(p[:3], 0.0, S)
+        far = np.hypot(x, z - Z_MIN) + 1e3 * ((z < Z_MIN) | (np.abs(x) * F > z * W / 2))
+        i = far.argmin(-1)[..., None]
+        x, z = np.take_along_axis(x, i, -1), np.take_along_axis(z, i, -1)
+        t = np.linspace(0.0, 0.9, 40)
+        c = np.clip(np.floor((x * t + X_MAX) / CELL) + 1, 0, BW + 1).astype(np.int32)
+        r = np.clip(np.floor((Z_MAX - Z_MIN - (z - Z_MIN) * t) / CELL) + 1, 0, BH + 1).astype(np.int32)
+        return solid[r * (BW + 2) + c].max(-1)
 
     @staticmethod
     def _seeds(dots):

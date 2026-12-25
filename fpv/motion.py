@@ -21,8 +21,8 @@ def _seen_after(ground, moved):
 
 
 class Motion:
-    def __init__(self, delay, top_speed=Sim.MAX_SPEED):
-        self.delay, self.top_speed = delay, top_speed
+    def __init__(self, delay, top_speed=Sim.MAX_SPEED, max_steer=math.degrees(Sim.MAX_STEER)):
+        self.delay, self.top_speed, self.max_steer = delay, top_speed, math.radians(max_steer)
         self.commands = [(-math.inf, 50.0, 0.0)]        # (time, wheel, speed), the first one is in force at self.time
         self.time, self.steer, self.v = None, 0.0, 0.0  # the car when the newest picture was taken
         self.road, self.seen = None, -math.inf          # last believed line, as seen from the car at self.time
@@ -80,7 +80,7 @@ class Motion:
             n = max(1, math.ceil((end - t) / STEP - 1e-6))
             dt, t = (end - t) / n, end
             for _ in range(n):                          # the same car as in Sim.step
-                steer += ((wheel - 50) / 50 * Sim.MAX_STEER - steer) * min(1.0, dt / Sim.STEER_TAU)
+                steer += ((wheel - 50) / 50 * self.max_steer - steer) * min(1.0, dt / Sim.STEER_TAU)
                 v += (speed / 100 * self.top_speed - v) * min(1.0, dt / Sim.SPEED_TAU)
                 yaw += v / Sim.WHEELBASE * math.tan(steer) * dt
                 x += v * dt * math.sin(yaw)

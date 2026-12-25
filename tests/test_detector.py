@@ -1,7 +1,9 @@
+import pytest
+import math
 import cv2
 import numpy as np
 from fpv.detector import F, W, Z_REF, LaneDetector
-from fpv.sim import Sim
+from fpv.sim import Sim, Track
 
 
 def true_dash_x(sim):
@@ -45,3 +47,14 @@ def test_other_resolution():
     f = Sim().render()
     g = cv2.resize(f, (640, 360))
     assert abs(LaneDetector().detect(f).error - LaneDetector().detect(g).error) < 0.05
+
+
+@pytest.mark.parametrize("i,lateral,turned", [(715, 0, -0.35), (825, 4, -0.35)])
+def test_never_follows_a_road_behind_a_solid_line(i, lateral, turned):
+    """Views on Yair's board where the neighbouring road is easier to see than our own."""
+    sim = Sim(track=Track("yair"))
+    tr = sim.track
+    sim.pos = tr.center[i] + tr.normal[i] * lateral
+    sim.yaw = math.atan2(*tr.tangent[i][::-1]) + turned
+    res = LaneDetector().detect(sim.render())
+    assert res.confidence < 0.4 or np.hypot(*res.ground.T).min() < 11

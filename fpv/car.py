@@ -20,7 +20,7 @@ BASE_PACKET = bytearray.fromhex("ca 47 d5 00 00 00 00 00 66 80 80 80 00 00 80 99
 STEER_OFF, THROTTLE_OFF, CHECK_OFF, CHECK_IN = 9, 10, 14, (9, 10, 11)
 
 CENTER = 0x80
-STEER_MIN, STEER_MAX = 0x40, 0xC0      # a/left decreases the byte, d/right increases it
+STEER_POWER = 64                       # full left or right = this many steps from the centre, 1-127; right increases the byte
 THROTTLE_STOP = 0x80
 POWER = 16                             # speed 100 % = this many steps above stop, 1-127. Very slow on the real car.
 
@@ -32,9 +32,9 @@ def power_steps(text):
     return v
 
 
-def wheel_to_byte(wheel):
+def wheel_to_byte(wheel, steer_power=STEER_POWER):
     wheel = min(100.0, max(0.0, wheel))
-    return int(round(STEER_MIN + (STEER_MAX - STEER_MIN) * wheel / 100.0))
+    return int(round(CENTER + steer_power * (wheel - 50.0) / 50.0))
 
 
 def speed_to_byte(speed, power=POWER):
@@ -53,15 +53,15 @@ def build_packet(steering, throttle):
 
 
 class RealCar:
-    def __init__(self, dry_run=True, power=POWER, ip=CAR_IP, port=CONTROL_PORT):
-        if not 1 <= power <= 0xFF - THROTTLE_STOP:   # more would not fit in the byte
-            raise ValueError("power must be between 1 and 127")
-        self.dry_run, self.power, self.addr = dry_run, power, (ip, port)
+    def __init__(self, dry_run=True, power=POWER, steer_power=STEER_POWER, ip=CAR_IP, port=CONTROL_PORT):
+        if not (1 <= power <= 127 and 1 <= steer_power <= 127):   # more would not fit in the byte
+            raise ValueError("power and steer power must be between 1 and 127")
+        self.dry_run, self.power, self.steer_power, self.addr = dry_run, power, steer_power, (ip, port)
         self.sock = None if dry_run else socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.last_packet, self.connected = None, True
 
     def send(self, wheel, speed):
-        self.last_packet = build_packet(wheel_to_byte(wheel), speed_to_byte(speed, self.power))
+        self.last_packet = build_packet(wheel_to_byte(wheel, self.steer_power), speed_to_byte(speed, self.power))
         if not self.dry_run:
             try:
                 self.sock.sendto(bytes(self.last_packet), self.addr)
@@ -92,8 +92,9 @@ def main():
     ap.add_argument("--speed", type=float, default=0)
     ap.add_argument("--seconds", type=float, default=2)
     ap.add_argument("--power", type=power_steps, default=POWER, help="motor strength at speed 100, 1-127")
+    ap.add_argument("--steer-power", type=power_steps, default=STEER_POWER, help="how far wheel 0 and 100 turn, 1-127")
     a = ap.parse_args()
-    car = RealCar(dry_run=not a.go, power=a.power)
+    car = RealCar(dry_run=not a.go, power=a.power, steer_power=a.steer_power)
     print("sending" if a.go else "DRY RUN", car.send(a.wheel, 0).hex(" "))
     end = time.monotonic() + min(a.seconds, 5)
     try:

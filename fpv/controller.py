@@ -5,8 +5,8 @@ import numpy as np
 class Controller:
     """Steers at the point of the line a fixed distance ahead ("pure pursuit"), slower in bends."""
 
-    def __init__(self, kp=120.0, kd=20.0, max_speed=70.0, min_speed=35.0, smooth=0.3):
-        self.kp, self.kd = kp, kd
+    def __init__(self, kp=120.0, kd=20.0, max_speed=70.0, min_speed=35.0, smooth=0.3, max_steer=30.0):
+        self.kp, self.kd = kp * 30 / max_steer, kd * 30 / max_steer      # tuned for wheels that turn 30 degrees
         self.max_speed, self.min_speed = max_speed, min_speed
         self.smooth = smooth
         self.prev_err = 0.0

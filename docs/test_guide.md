@@ -50,6 +50,21 @@ Hold the car up so the wheels turn freely.
 | `python -m fpv.car --go --speed 20` | wheels roll forward, stop after 2 seconds |
 
 If left and right are swapped, stop here and tell us.
+
+**Turn sharper.** In the first test the car turned too wide and missed a sharp bend. Our program used only half of the steering
+range (64 of 127 steps). Hold the car in the air and compare how far the front wheels turn:
+
+```
+python -m fpv.car --go --wheel 100
+python -m fpv.car --go --wheel 100 --steer-power 80
+python -m fpv.car --go --wheel 100 --steer-power 100
+python -m fpv.car --go --wheel 100 --steer-power 120
+```
+
+Use the **lowest** number after which the wheels do not turn any further, and check `--wheel 0` with it too. Stop if the
+steering buzzes, clicks or presses against the body: use a lower number then. **Write it down** (here 100) and add it to every
+command below. If more steps do not turn the wheels further at all, tell us.
+
 If the wheels do not roll at 20, try 40, 60, 80, 100.
 
 **More power.** Speed 100 was very slow in the first test because our program held the motor back: it used only 16 of 127
@@ -60,10 +75,21 @@ a lot of free space and a second person ready to catch the car:
 python -m fpv.car --go --speed 100 --power 24 --seconds 1
 ```
 
-Then 32, 40, 48. Nobody has tried more than 16 yet, so stop as soon as the car feels too fast to catch.
+Then 32, 40, 48. Go up one step at a time and stop as soon as the car feels too fast to catch.
 You want a power where the car drives about 50 cm per second. **Write it down** (here 32) and use it in every command below.
 
 **Find the first speed that moves the car** on the board with that power: `--speed 20 --power 32`, then 30, 40 and so on.
+
+**Measure the circle.** Put the car on the floor and let it drive a full circle with your power and steer power:
+
+```
+python -m fpv.car --go --wheel 100 --speed 100 --power 32 --steer-power 100 --seconds 5
+```
+
+Measure across the circle that the middle of the car's back end drives, in cm.
+Turn circle = measured cm x 5.4 / height of the camera lens above the floor. Example: 36 cm, camera at 5 cm: 36 x 5.4 / 5 = 39,
+so add `--turn-circle 39`. In the first test it was about 54. The sharp bends need 40 or less, and the pink board about 31.
+If you cannot get it that small, tell us: the car will miss the sharpest bends.
 
 **Measure the top speed.** Put a tape measure on the floor and run this twice, once with `--seconds 1` and once with
 `--seconds 2`. Measure how far the car went each time.
@@ -83,7 +109,7 @@ Put the car on the board. Use your own power, top speed and delay, and the first
 numbers (here 30).
 
 ```
-python run_car.py --go --power 32 --top-speed 49 --delay 0.25 --max-speed 30 --min-speed 30 --time 20
+python run_car.py --go --power 32 --steer-power 100 --turn-circle 39 --top-speed 49 --delay 0.25 --max-speed 30 --min-speed 30 --time 20
 ```
 
 - Cover the camera with your hand: the car must stop after about 1 second.
@@ -94,7 +120,7 @@ Do not go on if one of these fails.
 ## 5. One slow lap
 
 ```
-python run_car.py --go --power 32 --top-speed 49 --delay 0.25 --max-speed 30 --min-speed 30 --time 60
+python run_car.py --go --power 32 --steer-power 100 --turn-circle 39 --top-speed 49 --delay 0.25 --max-speed 30 --min-speed 30 --time 60
 ```
 
 **Good:** one full lap with all wheels inside the two outer lines.
@@ -103,7 +129,7 @@ If it swings left and right on straights, add `--max-steer 35`.
 ## 6. Phone
 
 ```
-python run_web.py --go --power 32 --top-speed 49 --delay 0.25 --max-speed 30 --min-speed 30
+python run_web.py --go --power 32 --steer-power 100 --turn-circle 39 --top-speed 49 --delay 0.25 --max-speed 30 --min-speed 30
 ```
 
 The phone must **not** join the car's Wi-Fi. Connect it to the computer instead, before you start the program:
@@ -119,7 +145,7 @@ If neither way works, open `http://localhost:8000` on the computer itself, and t
 ## 7. Faster
 
 Raise `--max-speed` by 5 each time and keep `--min-speed` at the slow value. Three clean laps, then raise again.
-Aim for `--max-speed 80 --min-speed 50`: that is the fastest pair that was safe in the simulator.
+Aim for `--max-speed 70 --min-speed 45`: that is the fastest pair that was safe in the simulator.
 Repeat steps 2 and 5 on every board you have: white #1, white #2 and the printed mat.
 
 ## Send back
@@ -128,8 +154,9 @@ Repeat steps 2 and 5 on every board you have: white #1, white #2 and the printed
 2. The power you used, the top speed you measured, the first speed that moves the car, and the highest speed that gave three clean laps, for each board.
 3. Which way the wheels turned in step 3.
 4. The width of one lane and the height of the camera above the board, in cm.
-5. The delay from step 2 (send the photo).
-6. How the phone was connected to the computer, and whether the page worked.
-7. A phone video of any run that went wrong.
+5. The steer power you chose, the turn circle, and whether the wheels really turned further than with 64.
+6. The delay from step 2 (send the photo).
+7. How the phone was connected to the computer, and whether the page worked.
+8. A phone video of any run that went wrong.
 
 The videos show people in the room. Do not put them in the public GitHub repository.

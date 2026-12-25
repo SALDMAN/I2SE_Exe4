@@ -203,3 +203,28 @@ def test_unsafe_power_and_delay_are_refused():
                 ["--delay", "2"], ["--top-speed", "0"], ["--top-speed", "nan"]):
         with pytest.raises(SystemExit):
             parser().parse_args(bad)
+
+
+def test_steer_power_changes_how_far_the_wheels_turn(tmp_path):
+    from run_car import parser
+    assert [RealCar().send(w, 0)[9] for w in (0, 50, 100)] == [0x40, 0x80, 0xC0]              # as before
+    assert [RealCar(steer_power=127).send(w, 0)[9] for w in (0, 50, 100)] == [0x01, 0x80, 0xFF]
+    assert parser().parse_args(["--steer-power", "100"]).steer_power == 100
+    for bad in ("0", "128", "x"):
+        with pytest.raises(SystemExit):
+            parser().parse_args(["--steer-power", bad])
+
+
+def test_the_program_knows_how_sharply_the_car_turns():
+    from run_car import parser, steer_angle
+    angle = lambda *a: steer_angle(parser().parse_args(list(a)))
+    assert angle("--turn-circle", "54") == pytest.approx(18.4, abs=0.1)          # what Yair's video shows
+    assert angle() == pytest.approx(18.4, abs=0.5)                               # so that is what we expect without a measurement
+    assert angle("--steer-power", "127") <= 30
+    with pytest.raises(SystemExit):
+        parser().parse_args(["--turn-circle", "0"])
+
+
+def test_weaker_steering_gets_more_wheel():
+    from tests.test_controller import res
+    assert Controller(max_steer=20).step(res(0.1))[0] > Controller().step(res(0.1))[0] > 50

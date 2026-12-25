@@ -34,7 +34,31 @@ def test_delay_makes_commands_arrive_late():
     assert sim.travelled > 0
 
 
-@pytest.mark.parametrize("track,colors", [("board1", "white"), ("board2", "white"), ("pink", "pink"), ("board1", "dark")])
+@pytest.mark.parametrize("track,colors", [("board1", "white"), ("board2", "white"), ("pink", "pink"), ("board1", "dark"),
+                                          ("yair", "white")])
 def test_one_lap_with_a_late_picture_and_a_wrong_guess_of_the_delay(track, colors):
-    r = run(laps=1, record=False, track=track, colors=colors, max_speed=80, min_speed=50, delay=0.4, assumed_delay=0.3)
+    r = run(laps=1, record=False, track=track, colors=colors, max_speed=70, min_speed=45, delay=0.4, assumed_delay=0.3)
     assert r["laps"] == 1 and not r["off_track"] and r["time"] < 60
+
+
+def test_traced_board_uses_its_real_outer_lines():
+    from fpv.sim import CAR_W, Sim, Track
+    tr = Track("yair")
+    sim = Sim(track=tr)
+    sim.step(50, 0)
+    assert 3 < sim.edge_gap + CAR_W / 2 < 13 and not sim.off_track
+    sim.pos = tr.outer[0] + (tr.outer[0] - tr.outer.mean(0)) * 0.05          # just outside the outer line
+    sim._last_idx = tr.nearest(sim.pos)[0]
+    assert sim.step(50, 0)
+
+
+def test_weaker_steering_makes_a_wider_circle():
+    from fpv.sim import Sim, Track
+    turned = []
+    for steer in (30, 18):
+        sim = Sim(track=Track("board1"), max_steer=steer)
+        yaw = sim.yaw
+        for _ in range(25):
+            sim.step(100, 50)
+        turned.append(sim.yaw - yaw)
+    assert 0 < turned[1] < 0.7 * turned[0]

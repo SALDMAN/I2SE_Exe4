@@ -15,10 +15,13 @@ from fpv.sim import COLORS, Sim, Track, W, H
 
 
 def run(laps=1, max_time=60.0, fps=25.0, out="out", name="sim", show=False, seed=0, record=True,
-        track="oval", colors="white", target="middle", delay=0.0, assumed_delay=None, top_speed=Sim.MAX_SPEED, **controller):
-    """`assumed_delay` is what the driving believes (default: the truth); `top_speed` changes only the car."""
-    sim, det = Sim(fps, seed, Track(track, colors), target, delay, top_speed), LaneDetector(target)
-    ctl, motion = Controller(**controller), Motion(delay if assumed_delay is None else assumed_delay)
+        track="oval", colors="white", target="middle", delay=0.0, assumed_delay=None, top_speed=Sim.MAX_SPEED, max_steer=None,
+        assumed_steer=30.0, **controller):
+    """`assumed_delay` is what the driving believes (default: the truth); `top_speed` and `max_steer`
+    change only the car, `assumed_steer` (degrees) is what the driving believes about the steering."""
+    sim, det = Sim(fps, seed, Track(track, colors), target, delay, top_speed, max_steer), LaneDetector(target)
+    ctl, motion = Controller(max_steer=assumed_steer, **controller), \
+        Motion(delay if assumed_delay is None else assumed_delay, max_steer=assumed_steer)
     rec = Recorder(out, name, fps, (W, H)) if record else None
     wheel, speed = 50.0, 0.0
     lap_times, last, gap = [], 0.0, np.inf
@@ -55,7 +58,7 @@ if __name__ == "__main__":
     ap.add_argument("--time", type=float, default=60.0)
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--out", default="out")
-    ap.add_argument("--track", choices=["oval", "board1", "board2", "pink"], default="oval")
+    ap.add_argument("--track", choices=["oval", "board1", "board2", "pink", "yair"], default="oval")
     ap.add_argument("--colors", choices=list(COLORS), default="white")
     ap.add_argument("--target", choices=["left", "middle", "right"], default="middle")
     ap.add_argument("--delay", type=float, default=0.0, help="seconds the picture arrives late")

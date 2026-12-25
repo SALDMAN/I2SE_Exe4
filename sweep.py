@@ -14,8 +14,9 @@ from run_sim import run
 
 SETTINGS = [(80, 50), (90, 50), (100, 60)]
 CASES = {"as expected": dict(delay=0.3, laps=100), "delay 0.2 s": dict(delay=0.2), "delay 0.4 s": dict(delay=0.4),
-         "car 20 % slower": dict(delay=0.3, top_speed=36.0), "car 20 % faster": dict(delay=0.3, top_speed=54.0)}
-BOARDS = [("board1", "white"), ("board2", "white"), ("pink", "pink"), ("board1", "dark")]
+         "car 20 % slower": dict(delay=0.3, top_speed=36.0), "car 20 % faster": dict(delay=0.3, top_speed=54.0), 
+         "steers 10 % less": dict(delay=0.3, max_steer=27.0)}
+BOARDS = [("board1", "white"), ("board2", "white"), ("pink", "pink"), ("board1", "dark"), ("yair", "white")]
 
 
 def one(job):

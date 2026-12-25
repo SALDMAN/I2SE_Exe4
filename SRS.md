@@ -21,6 +21,7 @@ Students of any background (non-CS): must install and run with `pip install` + o
 | F9 | Stop the car: newest picture older than 0.5 s, road not seen for 1 s, race time over, or program end. |
 | F10 | Work on every course board: white #1, white #2, pink (dark lines) and the printed mat (light lines). |
 | F11 | Correct for a late picture: steer from where the car is now, using the commands already sent (`--delay`, `--top-speed`). |
+| F12 | Follow only the road the car is on: never one that lies behind a solid line. |
 
 ## 4. Non-functional requirements
 | ID | Requirement |

@@ -1,7 +1,7 @@
 """Phase 1(b): pure-Python FPV simulator that mimics the real videos.
 
-Tracks: "oval" (our own), and "board1", "board2", "pink": the course boards, dashes traced from photos
-(fpv/boards.json).  The board size is not known, so lengths are in "simulator cm": scaled until the lane
+Tracks: "oval" (our own), "board1", "board2", "pink": the course boards, dashes traced from photos, and "yair": the
+board Yair drew, with its real outer lines and dashes traced from his video (fpv/boards.json).  The board size is not known, so lengths are in "simulator cm": scaled until the lane
 looks as wide as in the real videos.
 
 Real setup (from Ex4_FPV videos, 848x478): white board, black solid lane edges and a
@@ -38,6 +38,7 @@ COLORS = {              # board, lines (BGR)
 
 class Track:
     def __init__(self, shape="oval", colors="white"):
+        self.outer = self.inner = self.dashes = None       # traced lines, if the board has them
         if shape == "oval":
             t = np.linspace(0, 2 * np.pi, 2000, endpoint=False)
             self.lane, self.dash, self.period = LANE_W, 4.0, 10.0
@@ -47,6 +48,8 @@ class Track:
                 b = json.load(f)[shape]
             self.lane, self.dash, self.period = b["lane"], b["dash"], b["period"]
             self.center = self._smooth_loop(np.array(b["points"]))
+            if "outer" in b:
+                self.outer, self.inner, self.dashes = (np.array(b[k]) for k in ("outer", "inner", "dashes"))
         d = np.roll(self.center, -1, 0) - np.roll(self.center, 1, 0)
         d /= np.linalg.norm(d, axis=1, keepdims=True)
         self.tangent = d
@@ -69,7 +72,9 @@ class Track:
 
     def _raster(self, board, line):
         m = 25.0
-        allp = np.vstack([self.center + self.normal * self.lane, self.center - self.normal * self.lane])
+        sides = [self.center + self.normal * off for off in (self.lane, -self.lane)] if self.outer is None else \
+            [self.outer, self.inner]
+        allp = np.vstack(sides)
         self.x0, self.y0 = allp.min(0) - m
         w, h = ((allp.max(0) + m - (self.x0, self.y0)) / RES).astype(int)
         img = np.full((h, w, 3), 120, np.uint8)            # grey floor
@@ -79,8 +84,13 @@ class Track:
 
         def poly(pts):
             return self.to_px(pts).astype(np.int32).reshape(-1, 1, 2)
-        for off in (self.lane, -self.lane):                # solid edges
-            cv2.polylines(img, [poly(self.center + self.normal * off)], True, line, th, cv2.LINE_AA)
+        for side in sides:                                 # solid edges
+            cv2.polylines(img, [poly(side)], True, line, th, cv2.LINE_AA)
+        self.img = img
+        if self.dashes is not None:
+            for a, b in self.dashes.reshape(-1, 2, 2):
+                cv2.polylines(img, [poly(np.stack([a, b]))], False, line, th, cv2.LINE_AA)
+            return
         n = len(self.center)
         s = np.arange(n) * self.length / n if self.period != 10.0 else np.concatenate(
             [[0], np.cumsum(np.linalg.norm(np.diff(self.center, axis=0), axis=1))])
@@ -91,10 +101,16 @@ class Track:
             while j < n and on[j]:
                 j += 1
             cv2.polylines(img, [poly(self.center[i:j])], False, line, th, cv2.LINE_AA)
-        self.img = img
 
     def to_px(self, pts):
         return np.stack([(pts[:, 0] - self.x0) / RES, (pts[:, 1] - self.y0) / RES], 1)
+
+    def room(self, p, around):
+        """cm from point p to the nearest outer line, negative outside the road."""
+        if self.outer is None:
+            return self.lane - abs(self.nearest(p, around)[1])
+        p = (float(p[0]), float(p[1]))
+        return min(cv2.pointPolygonTest(np.float32(self.outer), p, True), -cv2.pointPolygonTest(np.float32(self.inner), p, True))
 
     def nearest(self, p, around=None):
         """(index, signed distance from the dashed line, + = left); searches near index `around` if given."""
@@ -112,7 +128,9 @@ class Sim:
     STEER_TAU = 0.12      # s, steering servo lag
     SPEED_TAU = 0.25      # s, motor lag
 
-    def __init__(self, fps=25.0, seed=0, track=None, target="middle", delay=0.0, top_speed=MAX_SPEED):
+    def __init__(self, fps=25.0, seed=0, track=None, target="middle", delay=0.0, top_speed=MAX_SPEED,
+                 max_steer=None):
+        self.max_steer = self.MAX_STEER if max_steer is None else math.radians(max_steer)
         self.track, self.top_speed = track or Track(), top_speed
         self.late = round(delay * fps)                      # steps before a command reaches the car; like a late picture
         self.target = {"left": 0.5, "middle": 0.0, "right": -0.5}[target] * self.track.lane   # + = left
@@ -175,7 +193,7 @@ class Sim:
         wheel = min(100.0, max(0.0, wheel))
         speed = min(100.0, max(0.0, speed))
         dt = self.dt
-        tgt_steer = (wheel - 50.0) / 50.0 * self.MAX_STEER      # + = right
+        tgt_steer = (wheel - 50.0) / 50.0 * self.max_steer      # + = right
         self.steer += (tgt_steer - self.steer) * min(1.0, dt / self.STEER_TAU)
         self.v += (speed / 100.0 * self.top_speed - self.v) * min(1.0, dt / self.SPEED_TAU)
         # y points down, so turning right = increasing yaw
@@ -194,8 +212,8 @@ class Sim:
         self.lateral = lat - self.target
         self.max_lat = max(self.max_lat, abs(self.lateral))
         front = self.pos + self.WHEELBASE * np.array([math.cos(self.yaw), math.sin(self.yaw)])
-        worst = max(abs(lat), abs(self.track.nearest(front, idx)[1]))
-        self.edge_gap = self.track.lane - CAR_W / 2 - worst  # cm left between the car body and an outer line
+        # cm left between the car body and an outer line
+        self.edge_gap = min(self.track.room(self.pos, idx), self.track.room(front, idx)) - CAR_W / 2
         if self.edge_gap < 0:
             self.off_track = True
         return self.off_track
