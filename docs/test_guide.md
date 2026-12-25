@@ -10,7 +10,7 @@ On Mac or Linux write `.venv/bin/python` where this page says `python`. On Windo
 ## 1. Set up (needs internet)
 
 ```
-git clone -b finish-ex4 https://github.com/SALDMAN/I2SE_Exe4.git
+git clone -b sharp-bends https://github.com/SALDMAN/I2SE_Exe4.git
 cd I2SE_Exe4
 python3 -m venv .venv            (Windows: py -m venv .venv)
 .venv/bin/pip install -r requirements.txt
