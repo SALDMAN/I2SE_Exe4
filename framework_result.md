@@ -5,7 +5,7 @@ This repository implements a real-time, pure-Python autonomous driving framework
 
 - **Best real-car performance (white board):** **4.71 laps in 60.0 s** (`car_20261228_125611`) and **4.70 laps in 59.99 s** (`car_20261228_122125`), exceeding the 4-lap/min target across 5 consecutive 60-second runs (**4.27 – 4.71 laps/min**).
 - **Latency breakthrough:** Cutting OpenCV/FFmpeg RTSP decode threads from 16 to 1 with `nobuffer`/`low_delay` flags and stale-packet draining reduced measured end-to-end camera-to-car latency by **6×** (`0.72 s` → **`0.12 s`**).
-- **Synchronized proof video:** [out/demo_fpv_and_overhead.mp4](out/demo_fpv_and_overhead.mp4) shows the car's FPV detection & control overlay side-by-side with the overhead POV of the matching 60 s autonomous run (`car_20261228_124556`, 4.31 laps).
+- **Synchronized proof video:** [demo_fpv_and_overhead.mp4](demo_fpv_and_overhead.mp4) shows the car's FPV detection & control overlay side-by-side with the overhead POV of the matching 60 s autonomous run (`car_20261228_124556`, 4.31 laps).
 - **Automated test suite:** **142 / 142 `pytest` tests passing** (`0` failures).
 
 ---
@@ -63,7 +63,7 @@ All six 60-second runs below were recorded with the low-latency pipeline (`0.12 
 | `car_20261228_122125` | `60.0 s` | **4.70** | `0.12 s` | `0.88` | `-62.9 / -0.4 / +73.5` | `out/car_20261228_122125_*.mp4` |
 | `car_20261228_123209` | `60.0 s` | **4.47** | `0.12 s` | `0.93` | `-79.8 / -0.7 / +69.7` | `out/car_20261228_123209_*.mp4` |
 | `car_20261228_124055` | `60.0 s` | **4.27** | `0.12 s` | `0.92` | `-79.0 / -0.5 / +72.6` | `out/car_20261228_124055_*.mp4` |
-| `car_20261228_124556` | `59.9 s` | **4.31** | `0.12 s` | `0.95` | `-79.4 / +0.2 / +73.2` | `out/demo_fpv_and_overhead.mp4` |
+| `car_20261228_124556` | `59.9 s` | **4.31** | `0.12 s` | `0.95` | `-79.4 / +0.2 / +73.2` | `demo_fpv_and_overhead.mp4` |
 | `car_20261228_125611` | `60.0 s` | **4.71** | `0.12 s` | `0.85` | `-39.8 / +0.2 / +59.9` | `out/car_20261228_125611_*.mp4` |
 | `car_20261228_125914` | `59.6 s` | **3.46** | `0.12 s` | `0.90` | `-40.1 / +0.9 / +60.9` | `out/car_20261228_125914_*.mp4` |
 
@@ -90,5 +90,5 @@ All six 60-second runs below were recorded with the low-latency pipeline (`0.12 
 
 ## 6. Known Limitations
 - **Pink board (`pink_s`):** Detector and simulator profiles exist (`profiles/pink_s.json`, `profiles/pink_s_map.json`), but real-car 4+ lap performance was validated on the **white board** only.
-- **Lap measurement:** Lap counts are estimated from camera optical-flow yaw (`fpv/learner.py`) and visually cross-checked against the overlay and overhead videos (`out/demo_fpv_and_overhead.mp4`), rather than an external lap transponder.
+- **Lap measurement:** Lap counts are estimated from camera optical-flow yaw (`fpv/learner.py`) and visually cross-checked against the overlay and overhead videos (`demo_fpv_and_overhead.mp4`), rather than an external lap transponder.
 - **Battery sag:** Car top speed drops as the battery drains; running with `--profile white` re-calibrates parameters after each run.
