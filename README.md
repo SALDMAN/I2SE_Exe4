@@ -1,84 +1,91 @@
 # Ex4 — The Amazing Race: autonomous FPV control of a mini RC car
 
 ## Problem
-Given the FPV video of a mini RC car, compute — in real time — the middle of the lane and
-the required controls (**Wheel** 0–100 %, 50 % = straight; **Speed** 0–100 %, no reverse), so the car
-can drive as many laps as possible in 1 minute without leaving the lane and **without a human in the loop**.
+Given the live FPV video of a mini RC car, compute — in real time — the lane middle and the controls
+(**Wheel** 0–100 %, 50 % = straight; **Speed** 0–100 %, no reverse) so the car drives as many laps as possible in
+one minute, without leaving the lane and **without a human in the loop**.
 
-## Scope
-- Finds the road on real FPV videos and draws the line to follow (yellow), `Wheel` and `Speed`.
-- A pure-Python FPV simulator with the course boards, driven by the *same* detector and controller.
-- Drives the real car over Wi-Fi, with automatic stops, and a phone page with Start / Stop / speed limit.
-- Every run is recorded: original video, overlay video, CSV `time,frame,wheel,speed`.
+## Result
+On the white board the real car drove **4.70 laps in 59.99 s** (run `car_20261228_122125`), and a later run reached
+**4.71 laps** (`car_20261228_125611`). Laps are estimated from the car's own camera yaw (`fpv/learner.py`), not counted by hand.
 
-**Not done yet:** a confirmed lap by the real car. It is very slow at the default motor power (`--power 16`) and turns too
-wide for sharp bends at the default steering (`--steer-power 64`); both can be raised. In the second test it passed the first sharp
-bend and left the road in the hairpin after it. That is fixed in the simulator and not yet tried on the car.
-Follow [docs/test_guide.md](docs/test_guide.md) for the first drives.
+| | before | after |
+|---|---|---|
+| Picture delay (RTSP → detector) | 0.72 s | **0.12 s** |
+| Laps in 60 s (white board) | 1.6 – 2.8 | **4.3 – 4.7** |
 
-Docs: [SRS.md](SRS.md), [docs/simulation_review.md](docs/simulation_review.md),
-[docs/discovery.md](docs/discovery.md), [docs/sim_vs_real.md](docs/sim_vs_real.md).
+Videos of 17 full-length runs are in [out/](out) (`*_original.mp4` = camera, `*_overlay.mp4` = what the car sees and decides).
+
+## How it works
+```
+camera (RTSP, 1 decode thread, no buffering)
+   -> LaneDetector  (fpv/detector.py)   dashed middle line + solid side lines, ground-plane geometry
+   -> Motion        (fpv/motion.py)     moves the line to where the car is NOW (picture is late)
+   -> TrackMapDriver(fpv/track_map.py)  learned lap map: where am I on the board, what comes next
+   -> Controller    (fpv/controller.py) Wheel %, plus feed-forward steering from the map
+   -> SpeedGovernor (fpv/governor.py)   Speed %: fast on straights, slows for bends, closed loop on yaw rate
+   -> RealCar       (fpv/car.py)        UDP to the car, only with --go
+Recorder (fpv/recorder.py) saves original video, overlay video and CSV for every run.
+```
+- **Detector** — classical OpenCV, no training data. Works on white boards, pink boards and the printed mat.
+- **Late picture** — the commands sent since the frame was taken are replayed, so steering uses the car's current pose.
+- **Board map (new)** — every lap the car stores curvature and the speed it could safely hold in 120 angular bins of the
+  board. It localizes itself in either driving direction, then looks ahead: turns start on time and speed rises on
+  straights. A lap-to-lap learner (ILC) adds speed where it was safe and removes it where the car got close to an edge.
+  Maps are in [profiles/white_map.json](profiles/white_map.json) and [profiles/pink_s_map.json](profiles/pink_s_map.json).
+- **Digital-twin simulator** — [fpv/sim.py](fpv/sim.py) reproduces delay, steering asymmetry, motor dead-band and
+  turning drag measured on the real car; [fpv/trainer.py](fpv/trainer.py) trains the map in it for many laps, in both directions.
+- **Learner** — after each `--go` run [fpv/learner.py](fpv/learner.py) measures delay, trim and yaw from the recorded video and
+  updates `profiles/<board>.json`.
+- **Safety stops** — no new picture for 0.5 s, road lost for 1 s, time up, or program end.
 
 ## Quick start (Python 3.10+)
-Windows:
 ```
 py -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python go.py
+.venv\Scripts\python go.py                       # simulator window, 60 s race (q = quit)
 ```
-Mac / Linux:
-```
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python go.py
-```
-A window opens and the car races for 60 seconds in the simulator (`q` = quit). Other commands:
+Linux / macOS: `python3 -m venv .venv`, `.venv/bin/pip ...`, `.venv/bin/python ...`.
 
-| Command | What it does |
+## Driving the real car
+Connect the computer to the car's Wi-Fi, then:
+```
+.\.venv\Scripts\python run_car.py                                            # camera only, sends nothing
+.\.venv\Scripts\python run_car.py --go --profile white --delay 0.30 --time 60   # the 4.7-lap setup
+```
+`--profile white` loads the saved settings (power, steering, turn circle, speeds) and the board map, and learns from the run.
+Useful flags: `--power`, `--min-power`, `--steer-power`, `--left-steer-power`, `--trim`, `--steer-expo`, `--turn-boost`,
+`--turn-circle`, `--min-speed`, `--max-speed`, `--no-learn`, `--no-map`, `--reset-map`, `--no-record`. See `--help`.
+First-time calibration: [docs/test_guide.md](docs/test_guide.md).
+
+## Simulator and training
+```
+.\.venv\Scripts\python run_sim.py --track board2 --colors white --profile white --headless --laps 5
+.\.venv\Scripts\python run_sim.py --track board2 --reverse --profile white      # other direction
+.\.venv\Scripts\python go.py --train                                            # multi-lap map training
+```
+Boards: `board1`, `board2`, `pink`, `pink_s`, `yair`, `oval`; colours `white`, `pink`, `dark`.
+`--save-map` writes the learned map back to `profiles/<name>_map.json` (off by default so a real map is never overwritten by a simulation).
+
+## Tests
+```
+.\.venv\Scripts\python -m pytest -q        # 142 tests, about 7 minutes
+```
+Covers detector (hand-labelled real frames, three boards), controller, motion, governor, simulator, board map, learner and live loop.
+
+## Layout
+| Path | Content |
 |---|---|
-| `python go.py pink pink` | another board: `board1`, `board2`, `pink`, `yair` (hand-drawn, sharp bends), `oval`; colours: `white`, `pink`, `dark` |
-| `python run_video.py` | overlay on all videos in `Ex4_FPV/` (put the course videos there) |
-| `python run_car.py` | camera of the real car, sends nothing; add `--go` to drive |
-| `python run_web.py` | the same with a page for the phone; add `--go` to drive |
-| `python sweep.py 70 45` | tries a speed on every board with a late picture |
-| `python score_video.py --video FILE` | how steadily the road is found in a video |
-| `python -m pytest -q` | all tests, about 4 minutes |
-
-Results go to `out/`: `<name>_original.mp4`, `<name>_overlay.mp4`, `<name>.csv`.
-
-## Architecture
-```
-frame (video / simulator / live camera)
-   -> LaneDetector (fpv/detector.py)   line to follow + how sure we are
-   -> Motion       (fpv/motion.py)     moves that line to where the car is now (the picture is late)
-   -> Controller   (fpv/controller.py) Wheel %, Speed %
-   -> Recorder     (fpv/recorder.py)   original + overlay video + CSV
-   -> car          Sim (fpv/sim.py)  or  RealCar (fpv/car.py)
-DriveLoop (fpv/live.py) runs this for the real car and decides when to stop.
-```
-- **Detector**: classical OpenCV, no training. Looks at the ground from above and searches for the arc with a dashed
-  line in the middle and a solid line on both sides. Works for dark lines on a light board and light lines on a dark mat.
-- **Controller**: steers at a point of the line 18 cm ahead; slows down in bends.
-- **Late picture**: the video arrives about 0.3 s late. We know which commands were sent since then, so we work out how far
-  the car has moved and steer from there. If the detector loses the road in a sharp bend or jumps to another one, the car
-  slowly follows the road it remembers for a short distance (12 cm, at most 3 s). Set `--delay`, `--top-speed` and `--turn-circle` to
-  what you measured.
-- **Next road**: a road behind a solid line is not ours, even when it is easier to see than our own in a sharp bend. If only
-  the outer line of our road is still in view, the car follows that one.
-- **Phone page**: the car accepts only one Wi-Fi device, the computer. The phone connects to the computer by USB or hotspot.
-- **Driving line**: the dashed line by default, because it leaves the most room on both sides. `--target left|right`
-  drives in one lane.
-- **Automatic stops**: no new picture for 0.5 s, road not seen for 1 s, time is up, or the program ends.
-- **Simulator**: the course boards traced from photos, seen through a camera like the real one.
+| `fpv/` | detector, motion, controller, governor, track_map, sim, trainer, learner, live loop, car, recorder |
+| `profiles/` | learned car settings and board maps (`white`, `pink`, `pink_s`) |
+| `tests/` | pytest suite and labelled frames |
+| `run_car.py`, `run_sim.py`, `go.py` | real car, simulator, quick demo / trainer |
+| `run_web.py`, `run_video.py`, `score_video.py`, `sweep.py` | original course tools: phone page, video overlay, scoring, parameter sweep |
+| `out/` | recordings of real runs |
+| [SRS.md](SRS.md) | requirements and acceptance status |
 
 ## Known limitations
-- The front wheels must turn far enough. In the simulator 20 degrees is too little for every board, 24 is enough for white
-  board #1 and Yair's board, and pink needs about 30. In the first test the real car turned about 18 (`--steer-power 64`).
-- Speeds, steering strength and delay in the simulator are guesses until they are measured on the real car.
-- **Late picture:** tested in the simulator only, at a steady 0.3 s. Speed 70/45 is the safe choice there; 80/50 leaves the
-  road once in 15 runs when the car is 20 % faster than expected. Measure the delay and the top speed (test guide, steps 2 and 3) before driving fast.
-- The road can be "found" for a moment when the car is already off the board, so the 1-second stop is not guaranteed there.
-- There is no car video of the pink board or white board #2; those were tested only in the simulator (and pink on
-  recoloured frames).
-- The mat is tested on videos only. The simulator's `dark` colours use board 1's shape without the mat's drawings.
-- Detection results and known misses: [docs/sim_vs_real.md](docs/sim_vs_real.md).
+- Tuned and measured on the **white board**; the pink board has a simulator-only profile and is weaker on the real car.
+- The lap count is an estimate from camera yaw, verified against the overlay videos, not an external sensor.
+- Latency depends on the laptop: the 0.12 s result needs the single-thread low-delay decoder in `fpv/live.py`.
+- Battery level changes top speed; re-run the learner (`--profile white`) after a long session.
