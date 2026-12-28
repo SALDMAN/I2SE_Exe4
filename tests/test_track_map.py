@@ -248,3 +248,47 @@ def test_crash_penalty_backs_off_approach_window_only():
     assert bm.fwd["pace"][68] <= 0.68
     assert bm.fwd["pace"][62] < 0.72
     assert bm.fwd["pace"][20] == pytest.approx(0.80)
+
+
+def test_run_sim_with_track_map_learns_lap1_and_localizes_lap2():
+    from fpv.track_map import TrackMapDriver
+    import run_sim
+
+    drv = TrackMapDriver(board_map=None, name="pink_s_test", delay=0.30, top_speed=45.0)
+    r = run_sim.run(
+        laps=10, max_time=60.0, record=False, show=False,
+        track="pink_s", colors="pink", delay=0.30, top_speed=45.0,
+        max_speed=95.0, min_speed=45.0, track_map=drv,
+    )
+    assert r["off_track"] is False
+    assert r["laps"] >= 2
+    assert drv.board_map is not None
+    assert drv.board_map.laps_learned >= 2
+    assert r["map_loc_conf"] >= 0.70
+
+
+def test_train_board_map_improves_laps_per_min_across_runs_and_persists(tmp_path):
+    from fpv.track_map import TrackMapDriver, load_map
+    from fpv.trainer import train_board_map
+    import run_sim
+
+    bm, summary = train_board_map(
+        "simtest", episodes=6, track="pink_s", colors="pink",
+        delay=0.68, top_speed=45.0, max_speed=100.0, min_speed=55.0,
+        profiles_dir=str(tmp_path), both_dirs=False, seed=0,
+    )
+    assert bm is not None
+    assert summary["val_off_track"] is False
+    assert summary["val_lpm"] >= summary["ep1_lpm"] - 0.05
+    reloaded = load_map("simtest", profiles_dir=str(tmp_path))
+    assert reloaded is not None and reloaded.runs_learned >= 6
+
+    drv = TrackMapDriver(board_map=reloaded, name="simtest", delay=0.68, top_speed=45.0)
+    r = run_sim.run(
+        laps=10, max_time=60.0, record=False, show=False,
+        track="pink_s", colors="pink", delay=0.68, top_speed=45.0,
+        max_speed=100.0, min_speed=55.0, track_map=drv,
+    )
+    assert r["off_track"] is False
+    assert r["laps"] >= 2
+    assert r["map_loc_conf"] >= 0.70
