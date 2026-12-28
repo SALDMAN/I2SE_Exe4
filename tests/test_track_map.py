@@ -1,0 +1,181 @@
+"""Unit and integration tests for bidirectional BoardMap, 2N histogram localizer, and ILC."""
+import math
+import numpy as np
+import pytest
+from fpv.detector import LaneResult
+
+
+def _synthetic_loop(length_cm=450.0, n_pts=900):
+    """Build a realistic asymmetric closed loop with 4 distinct corners so CW and CCW are distinguishable."""
+    s = np.linspace(0.0, length_cm, n_pts, endpoint=False)
+    k = np.zeros(n_pts, dtype=np.float64)
+    # 4 asymmetric corners along the 450 cm loop (sums to ~2*pi rad)
+    corners = [
+        (70.0, 26.0, +0.065),   # sharp right hairpin
+        (165.0, 22.0, -0.045),  # left chicane
+        (235.0, 28.0, +0.070),  # right hairpin
+        (345.0, 32.0, +0.050),  # long sweeping right
+    ]
+    for c_s, w_s, amp in corners:
+        d = ((s - c_s + length_cm / 2) % length_cm) - length_cm / 2
+        k += amp * np.exp(-0.5 * (d / w_s) ** 2)
+    # Scale so integral k ds == 2*pi (clean closed loop)
+    ds = length_cm / n_pts
+    k *= (2.0 * math.pi) / max(float(np.sum(k) * ds), 1e-6)
+
+    def sample(s_pos, direction=1):
+        """Return (k_near, bend_far, ground) at arc position `s_pos` going +1 (fwd) or -1 (rev)."""
+        sgn = 1.0 if direction >= 0 else -1.0
+        idx = int(round((s_pos % length_cm) / ds)) % n_pts
+        k_near = float(sgn * k[idx])
+        # Build 45 cm ground polyline ahead of car matching curvature k(s)
+        g = np.zeros((45, 2), dtype=np.float64)
+        x, z, ang = 0.0, 6.0, 0.0
+        for step in range(45):
+            g[step] = (x, z)
+            ii = int(round(((s_pos + sgn * step) % length_cm) / ds)) % n_pts
+            ang += float(sgn * k[ii]) * 1.0
+            x += math.sin(ang)
+            z += math.cos(ang)
+        res = LaneResult(np.zeros((5, 2)), 0.0, 0.95, ground=g)
+        return k_near, res
+
+    return length_cm, k, sample
+
+
+def test_save_and_load_map_roundtrip_and_corrupt_json_fallback(tmp_path):
+    from fpv.track_map import MAP_BINS, BoardMap, load_map, save_map
+
+    bm = BoardMap.empty("white")
+    bm.lap_length_cm = 420.5
+    bm.k_ref[:] = np.linspace(-0.04, 0.06, MAP_BINS)
+    bm.fwd["pace"][10:20] = 0.35
+    bm.rev["steer_ff"][40:50] = -8.5
+    bm.laps_learned = 4
+    bm.runs_learned = 2
+    p = save_map(bm, profiles_dir=str(tmp_path))
+
+    loaded = load_map("white", profiles_dir=str(tmp_path))
+    assert loaded is not None
+    assert loaded.lap_length_cm == pytest.approx(420.5)
+    assert loaded.laps_learned == 4 and loaded.runs_learned == 2
+    assert np.allclose(loaded.k_ref, bm.k_ref, atol=1e-5)
+    assert np.allclose(loaded.fwd["pace"], bm.fwd["pace"], atol=1e-5)
+    assert np.allclose(loaded.rev["steer_ff"], bm.rev["steer_ff"], atol=1e-5)
+
+    # Review Focus #2: missing, empty, truncated, or wrong-version JSON must return None cleanly
+    assert load_map("nonexistent", profiles_dir=str(tmp_path)) is None
+    open(p, "w", encoding="utf-8").write("")
+    assert load_map("white", profiles_dir=str(tmp_path)) is None
+    open(p, "w", encoding="utf-8").write("{broken json")
+    assert load_map("white", profiles_dir=str(tmp_path)) is None
+    open(p, "w", encoding="utf-8").write('{"version": 99, "name": "white"}')
+    assert load_map("white", profiles_dir=str(tmp_path)) is None
+
+
+def test_cold_start_lap_closure_recovers_true_loop_length():
+    from fpv.track_map import TrackMapDriver
+
+    length_cm, _, sample = _synthetic_loop(450.0)
+    drv = TrackMapDriver(board_map=None, name="synth", delay=0.68)
+    v = 20.0
+    dt = 0.04
+    s_pos = 0.0
+    closed = False
+    for _ in range(int(1.45 * length_cm / (v * dt))):
+        k_near, res = sample(s_pos, direction=1)
+        omega_dps = math.degrees(k_near * v)
+        out = drv.step(res, dt, v_est=v, omega_dps=omega_dps, wheel=50.0 + k_near * 350.0, speed=80.0, fit_k=k_near)
+        if out["learning_mode"] == "tracking":
+            closed = True
+            break
+        s_pos += v * dt
+    assert closed and drv.board_map is not None
+    assert abs(drv.board_map.lap_length_cm - length_cm) / length_cm < 0.08
+    assert drv.board_map.laps_learned >= 1
+
+
+def test_zero_speed_stationary_start_does_not_corrupt_or_close_lap():
+    from fpv.track_map import TrackMapDriver
+
+    _, _, sample = _synthetic_loop(450.0)
+    k0, res0 = sample(0.0, direction=1)
+    drv = TrackMapDriver(board_map=None, name="idle", delay=0.68)
+    for _ in range(80):
+        out = drv.step(res0, 0.04, v_est=0.0, omega_dps=0.0, wheel=50.0, speed=0.0, fit_k=k0)
+        assert out["alpha"] == 0.0 and out["lap"] == 0 and out["learning_mode"] == "mapping"
+        assert math.isfinite(out["steer_ff"]) and math.isfinite(out["loc_conf"])
+    assert drv.board_map is None
+
+
+def test_bidirectional_histogram_locks_cw_and_ccw_from_random_start_and_handles_speed_drift():
+    from fpv.track_map import MAP_BINS, TrackMapDriver
+
+    length_cm, _, sample = _synthetic_loop(450.0)
+    # First build the map cleanly on Lap 1 (canonical fwd direction)
+    builder = TrackMapDriver(board_map=None, name="bidir", delay=0.68)
+    dt, v = 0.04, 20.0
+    s_pos = 0.0
+    for _ in range(int(1.45 * length_cm / (v * dt))):
+        k_near, res = sample(s_pos, direction=1)
+        out = builder.step(res, dt, v_est=v, omega_dps=math.degrees(k_near * v), fit_k=k_near)
+        if out["learning_mode"] == "tracking":
+            break
+        s_pos += v * dt
+    bm = builder.board_map
+    assert bm is not None
+
+    # Test locking FWD from mid-loop (s=190 cm) with +12% speed odometry drift
+    drv_f = TrackMapDriver(board_map=bm, name="bidir", delay=0.68)
+    s_pos = 190.0
+    for _ in range(int(180.0 / (v * dt))):
+        k_near, res = sample(s_pos, direction=1)
+        out = drv_f.step(res, dt, v_est=v * 1.12, omega_dps=math.degrees(k_near * v), fit_k=k_near)
+        s_pos = (s_pos + v * dt) % length_cm
+    assert out["direction"] == "fwd" and out["loc_conf"] >= 0.75
+    true_bin = int(round((s_pos / length_cm) * MAP_BINS)) % MAP_BINS
+    bin_err = min((out["bin_idx"] - true_bin) % MAP_BINS, (true_bin - out["bin_idx"]) % MAP_BINS)
+    assert bin_err <= 5
+
+    # Test locking REV (opposite direction!) from s=310 cm with -12% speed odometry drift
+    drv_r = TrackMapDriver(board_map=bm, name="bidir", delay=0.68)
+    s_pos = 310.0
+    for _ in range(int(180.0 / (v * dt))):
+        k_near, res = sample(s_pos, direction=-1)
+        out = drv_r.step(res, dt, v_est=v * 0.88, omega_dps=math.degrees(k_near * v), fit_k=k_near)
+        s_pos = (s_pos - v * dt) % length_cm
+    assert out["direction"] == "rev" and out["loc_conf"] >= 0.75
+
+
+def test_kidnapped_car_drops_alpha_then_relocks_to_new_direction():
+    from fpv.track_map import TrackMapDriver
+
+    length_cm, _, sample = _synthetic_loop(450.0)
+    builder = TrackMapDriver(board_map=None, name="kidnap", delay=0.68)
+    dt, v = 0.04, 20.0
+    s_pos = 0.0
+    for _ in range(int(1.45 * length_cm / (v * dt))):
+        k_near, res = sample(s_pos, direction=1)
+        if builder.step(res, dt, v_est=v, omega_dps=math.degrees(k_near * v), fit_k=k_near)["learning_mode"] == "tracking":
+            break
+        s_pos += v * dt
+    drv = TrackMapDriver(board_map=builder.board_map, name="kidnap", delay=0.68)
+
+    # Lock going fwd
+    s_pos = 40.0
+    for _ in range(int(180.0 / (v * dt))):
+        k_near, res = sample(s_pos, direction=1)
+        out = drv.step(res, dt, v_est=v, omega_dps=math.degrees(k_near * v), fit_k=k_near)
+        s_pos = (s_pos + v * dt) % length_cm
+    assert out["direction"] == "fwd" and out["loc_conf"] >= 0.75
+
+    # Kidnap: flip car around and move to s=300 cm going REV!
+    s_pos = 300.0
+    min_alpha = 1.0
+    for _ in range(int(260.0 / (v * dt))):
+        k_near, res = sample(s_pos, direction=-1)
+        out = drv.step(res, dt, v_est=v, omega_dps=math.degrees(k_near * v), fit_k=k_near)
+        min_alpha = min(min_alpha, out["alpha"])
+        s_pos = (s_pos - v * dt) % length_cm
+    assert min_alpha < 0.25
+    assert out["direction"] == "rev" and out["loc_conf"] >= 0.70
