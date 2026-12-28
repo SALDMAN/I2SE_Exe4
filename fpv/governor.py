@@ -181,7 +181,7 @@ class SpeedGovernor:
             self._extra_cut = -min(0.45, 0.85 * (spd_ratio - 1.16))
         elif launched and cruise_mode and spd_ratio < 0.76 and not turning_ok:
             # Only boost after launch spin-up (delay + 0.35 s) so t=0 never fires a dragster boost
-            self._extra_cut = min(0.25, 0.35 * (0.76 - spd_ratio))
+            self._extra_cut = min(0.45, 0.70 * (0.76 - spd_ratio))
         else:
             self._extra_cut = 0.0
 
@@ -195,10 +195,10 @@ class SpeedGovernor:
             steer_mag = abs(w_del - 50.0)
             if s_del >= 25.0:
                 if cruise_mode:
-                    # Bounded slow integral trim: handles fresh-to-low batteries (-2.2..+0.55)
+                    # Bounded integral trim: handles fresh-to-low batteries (-2.2..+1.5)
                     # and never boosts positive once turning cleanly (>= 60% target_yaw)
                     i_min = max(self.min_offset, -2.2)
-                    i_max = min(self.max_offset, 0.55)
+                    i_max = min(self.max_offset, 1.50)
                     if v_eff > 1.18 * v_tgt:
                         over = min(1.5, (v_eff - 1.18 * v_tgt) / max(v_tgt, 4.0))
                         self.step_offset = max(i_min, self.step_offset - 0.60 * over * dt)
@@ -210,7 +210,7 @@ class SpeedGovernor:
                             self.step_offset = min(0.0, self.step_offset + 0.85 * under * dt)
                         elif launched and v_eff < 0.78 * v_tgt and not turning_ok:
                             under = min(1.0, (0.78 * v_tgt - v_eff) / max(v_tgt, 4.0))
-                            self.step_offset = min(i_max, self.step_offset + 0.65 * under * dt)
+                            self.step_offset = min(i_max, self.step_offset + 0.95 * under * dt)
                     if y_base > 0 and steer_mag >= 20.0:
                         y_tgt = y_base * min(1.0, steer_mag / 40.0)
                         if meas > 1.20 * y_tgt:
@@ -230,7 +230,7 @@ class SpeedGovernor:
     def effective_offset(self):
         total = self.step_offset + self._extra_cut + self._ff_step
         if self.target_speed_cms > 0:
-            hi_cap = 1.40 if self._ff_step > 0.0 else 0.55
+            hi_cap = 1.80 if self._ff_step > 0.0 else 1.50
             lo, hi = max(self.min_offset, -2.6), min(self.max_offset, hi_cap)
             return max(lo, min(hi, total))
         return max(self.min_offset, min(self.max_offset, total))

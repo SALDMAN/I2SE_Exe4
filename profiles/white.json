@@ -2,25 +2,25 @@
   "track": "board2",
   "colors": "white",
   "min_power": 14,
-  "power": 19,
+  "power": 20,
   "steer_power": 82,
-  "left_steer_power": 72,
+  "left_steer_power": 75,
   "trim": 2.5,
   "steer_expo": 0.5,
-  "turn_boost": 0.45,
+  "turn_boost": 2.2,
   "delay": 0.72,
-  "top_speed": 21.0,
+  "top_speed": 23.0,
   "turn_circle": 38.0,
   "max_speed": 100.0,
-  "min_speed": 55.0,
-  "target_yaw": 52.0,
-  "target_speed": 19.0,
+  "min_speed": 78.0,
+  "target_yaw": 68.0,
+  "target_speed": 23.0,
   "physics": {
     "delay": 0.72,
-    "top_speed": 21.0,
-    "left_steer_deg": 32.0,
-    "right_steer_deg": 36.0,
-    "trim_bias": 50.1,
+    "top_speed": 23.0,
+    "left_steer_deg": 28.0,
+    "right_steer_deg": 28.0,
+    "trim_bias": 49.9,
     "steer_expo": 0.5
   },
   "sim_result": {
@@ -30,7 +30,7 @@
     "min_edge_gap_cm": 3.32,
     "off_track": false
   },
-  "runs": 22,
+  "runs": 27,
   "history": [
     {
       "duration_s": 12.87,
@@ -251,6 +251,61 @@
       "right_yaw": null,
       "yaw_ratio": 2.107,
       "est_laps": 0.15
+    },
+    {
+      "duration_s": 14.56,
+      "real_fps": 17.31,
+      "delay_s": 0.9,
+      "corr": 0.767,
+      "left_yaw": -35.9,
+      "center_yaw": -0.1,
+      "right_yaw": 23.8,
+      "yaw_ratio": 0.83,
+      "est_laps": 0.26
+    },
+    {
+      "duration_s": 59.88,
+      "real_fps": 23.15,
+      "delay_s": 0.72,
+      "corr": 0.837,
+      "left_yaw": -34.9,
+      "center_yaw": -1.1,
+      "right_yaw": 33.4,
+      "yaw_ratio": 0.852,
+      "est_laps": 2.22
+    },
+    {
+      "duration_s": 40.06,
+      "real_fps": 21.92,
+      "delay_s": 0.8,
+      "corr": 0.821,
+      "left_yaw": -19.8,
+      "center_yaw": -0.1,
+      "right_yaw": 31.0,
+      "yaw_ratio": 0.706,
+      "est_laps": 1.15
+    },
+    {
+      "duration_s": 11.83,
+      "real_fps": 24.59,
+      "delay_s": 0.6,
+      "corr": 0.645,
+      "left_yaw": null,
+      "center_yaw": null,
+      "right_yaw": 14.0,
+      "yaw_ratio": 0.572,
+      "est_laps": 0.35
+    },
+    {
+      "duration_s": 9.12,
+      "real_fps": 24.0,
+      "delay_s": 0.72,
+      "corr": 0.913,
+      "left_yaw": -13.5,
+      "center_yaw": 0.8,
+      "right_yaw": null,
+      "yaw_ratio": 0.47,
+      "est_laps": 0.11
     }
   ]
 }

@@ -162,3 +162,13 @@ def test_governor_pace_hint_delivers_wide_straight_to_corner_throttle_swing():
     assert off_brk <= -0.90
     assert off_boost >= 0.75
     assert (off_boost - off_brk) >= 1.65
+
+
+def test_governor_powers_through_slow_turn_on_sagging_battery():
+    gov = SpeedGovernor(target_yaw_dps=68.0, delay=0.70, target_speed_cms=22.0, turn_radius=18.0)
+    # Car crawling through a full-lock turn at 18 deg/s & 6 cm/s (far below 68 deg/s target)
+    for i in range(90):
+        t = i * 0.04
+        gov.record_command(100.0, 80.0, t)
+        off = gov.update_from_motion(18.0, 6.0, t, 0.04)
+    assert gov.step_offset >= 1.0 and off >= 1.10
