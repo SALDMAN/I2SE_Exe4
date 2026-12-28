@@ -28,6 +28,7 @@ if __name__ == "__main__":
     argv, reverse = _pop_flag(argv, "--reverse", False, False)
     argv, no_map = _pop_flag(argv, "--no-map", False, False)
     argv, reset_map = _pop_flag(argv, "--reset-map", False, False)
+    argv, save_map_flag = _pop_flag(argv, "--save-map", False, False)
     argv, max_skip_s = _pop_flag(argv, "--max-skip", True, "1")
     argv, train_s = _pop_flag(argv, "--train", True, None)
     argv, profile = _pop_flag(argv, "--profile", True, None)
@@ -51,7 +52,14 @@ if __name__ == "__main__":
         ms = math.degrees(math.atan(2.0 * Sim.WHEELBASE / float(p["turn_circle"])))
         tmap = None
         if not no_map:
+            from fpv.sim import Track
             bm = None if reset_map else load_map(profile)
+            if bm is not None:
+                tr_name = p.get("track", "board1")
+                tr_len = float(Track(tr_name, p.get("colors", "white")).length)
+                ratio = tr_len / max(bm.lap_length_cm, 1.0)
+                if ratio < 0.65 or ratio > 1.40:
+                    print(f"[map:{profile}] note: sim track '{tr_name}' ({tr_len:.0f}cm) differs in scale from saved map ({bm.lap_length_cm:.0f}cm); pass --reset-map to map the sim track")
             tmap = TrackMapDriver(
                 board_map=bm, name=profile, delay=float(p["delay"]),
                 top_speed=float(p["top_speed"]), turn_circle=float(p["turn_circle"]),
@@ -64,7 +72,7 @@ if __name__ == "__main__":
                 max_steer=ms, assumed_steer=ms, physics=p.get("physics"),
                 reverse=reverse, track_map=tmap,
                 max_speed=float(p["max_speed"]), min_speed=float(p["min_speed"]))
-        if tmap is not None and tmap.board_map is not None:
+        if save_map_flag and tmap is not None and tmap.board_map is not None:
             save_map(tmap.board_map)
         print(r)
     else:

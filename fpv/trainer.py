@@ -210,9 +210,10 @@ def bootstrap_map_from_run(
     if not cap.isOpened():
         raise FileNotFoundError(f"Cannot open video {vid_path}")
 
+    r_turn = max(8.0, float(turn_circle) / 2.0)
     ms = math.degrees(math.atan(2.0 * Sim.WHEELBASE / max(10.0, float(turn_circle))))
     det = LaneDetector(target)
-    gov = SpeedGovernor(target_yaw_dps=target_yaw, delay=delay, target_speed_cms=target_speed)
+    gov = SpeedGovernor(target_yaw_dps=target_yaw, delay=delay, target_speed_cms=target_speed, turn_radius=r_turn)
     motion = Motion(delay, top_speed=top_speed, max_steer=ms)
     bm = None if reset_map else load_map(name, profiles_dir)
     drv = TrackMapDriver(
@@ -220,7 +221,6 @@ def bootstrap_map_from_run(
         turn_circle=turn_circle, target_yaw=target_yaw, source="real_bootstrap",
     )
 
-    r_turn = max(8.0, float(turn_circle) / 2.0)
     prev_t = None
     track_confs = []
     map_ms = []
@@ -238,11 +238,16 @@ def bootstrap_map_from_run(
         motion.sent(wheel, speed, t)
         motion.correct(res, t)
 
-        v_vis = max(gov.speed_cms, abs(math.radians(gov.omega_dps)) * r_turn)
-        v_est = (0.65 * v_vis + 0.35 * motion.v) if (v_vis > 1.0 and speed > 10.0) else (v_vis if v_vis > 1.0 else (motion.v if speed > 10.0 else 0.0))
+        if speed <= 5.0 and motion.v < 1.0:
+            v_est = 0.0
+            omega_dps = 0.0
+        else:
+            v_vis = max(gov.speed_cms, abs(math.radians(gov.omega_dps)) * r_turn)
+            v_est = (0.65 * v_vis + 0.35 * motion.v) if (v_vis > 1.0 and speed > 10.0) else (v_vis if v_vis > 1.0 else (motion.v if speed > 10.0 else 0.0))
+            omega_dps = gov.omega_dps
         fit_k = float(det.fit[2]) if det.fit is not None else None
         t0 = time.perf_counter()
-        out = drv.step(res, dt, v_est=v_est, omega_dps=gov.omega_dps, wheel=wheel, speed=speed, fit_k=fit_k)
+        out = drv.step(res, dt, v_est=v_est, omega_dps=omega_dps, wheel=wheel, speed=speed, fit_k=fit_k)
         map_ms.append((time.perf_counter() - t0) * 1000.0)
         if out["learning_mode"] == "tracking":
             track_confs.append(out["loc_conf"])
@@ -289,7 +294,7 @@ def main():
             turn_circle=float(p["turn_circle"]),
             target_yaw=float(p.get("target_yaw", 36.0)),
             target_speed=float(p.get("target_speed", 13.5)) or 13.5,
-            reset_map=a.reset_map or True,
+            reset_map=a.reset_map,
         )
         print(s)
     else:

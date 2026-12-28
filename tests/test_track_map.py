@@ -169,16 +169,31 @@ def test_kidnapped_car_drops_alpha_then_relocks_to_new_direction():
         s_pos = (s_pos + v * dt) % length_cm
     assert out["direction"] == "fwd" and out["loc_conf"] >= 0.75
 
-    # Kidnap: flip car around and move to s=300 cm going REV!
-    s_pos = 300.0
-    min_alpha = 1.0
-    for _ in range(int(260.0 / (v * dt))):
-        k_near, res = sample(s_pos, direction=-1)
-        out = drv.step(res, dt, v_est=v, omega_dps=math.degrees(k_near * v), fit_k=k_near)
-        min_alpha = min(min_alpha, out["alpha"])
-        s_pos = (s_pos - v * dt) % length_cm
-    assert min_alpha < 0.25
-    assert out["direction"] == "rev" and out["loc_conf"] >= 0.70
+    # Kidnap: flip car around and move to s=300 cm going REV, AND hard vector s=200 cm going REV!
+    for target_s in (300.0, 200.0):
+        # Re-lock going fwd at s=40 cm
+        drv.reset_episode()
+        s_pos = 40.0
+        for _ in range(int(180.0 / (v * dt))):
+            k_near, res = sample(s_pos, direction=1)
+            out = drv.step(res, dt, v_est=v, omega_dps=math.degrees(k_near * v), fit_k=k_near)
+            s_pos = (s_pos + v * dt) % length_cm
+        assert out["direction"] == "fwd" and out["loc_conf"] >= 0.75
+
+        s_pos = target_s
+        min_alpha = 1.0
+        relock_cm = None
+        dist = 0.0
+        for _ in range(int(200.0 / (v * dt))):
+            k_near, res = sample(s_pos, direction=-1)
+            out = drv.step(res, dt, v_est=v, omega_dps=math.degrees(k_near * v), fit_k=k_near)
+            dist += v * dt
+            min_alpha = min(min_alpha, out["alpha"])
+            if relock_cm is None and out["direction"] == "rev" and out["loc_conf"] >= 0.70:
+                relock_cm = dist
+            s_pos = (s_pos - v * dt) % length_cm
+        assert min_alpha == 0.0
+        assert relock_cm is not None and relock_cm < 150.0
 
 
 def test_feedforward_pre_brakes_and_pre_steers_ahead_of_upcoming_hairpin():
@@ -292,3 +307,65 @@ def test_train_board_map_improves_laps_per_min_across_runs_and_persists(tmp_path
     assert r["off_track"] is False
     assert r["laps"] >= 2
     assert r["map_loc_conf"] >= 0.70
+
+
+def test_load_map_rejects_malformed_nondict_nan_bool_and_wrong_length_arrays(tmp_path):
+    import json
+    from fpv.track_map import BoardMap, load_map, save_map
+
+    bm = BoardMap.empty("schema")
+    p = save_map(bm, profiles_dir=str(tmp_path))
+    base = json.loads(open(p, encoding="utf-8").read())
+
+    bad_cases = [
+        {**base, "fwd": None},
+        {**base, "rev": []},
+        {**base, "version": True},
+        {**base, "lap_length_cm": 0.0},
+        {**base, "lap_length_cm": -10.0},
+        {**base, "k_far_rev": [0.0] * 10},
+        {**base, "fwd": {**base["fwd"], "steer_ff": [0.0] * 5}},
+        {**base, "fwd": {**base["fwd"], "pace": [None] + base["fwd"]["pace"][1:]}},
+        {**base, "k_ref": [float("nan")] + base["k_ref"][1:]},
+    ]
+    for case in bad_cases:
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(case, f, allow_nan=True)
+        assert load_map("schema", profiles_dir=str(tmp_path)) is None
+
+
+def test_lap_length_adaptation_preserves_learned_k_far_rev():
+    from fpv.track_map import MAP_BINS, BoardMap, TrackMapDriver
+
+    bm = BoardMap.empty("revkeep")
+    bm.lap_length_cm = 400.0
+    bm.rev["visits"][:] = 3.0
+    custom_rev = np.linspace(-0.8, 0.8, MAP_BINS)
+    bm.k_far_rev[:] = custom_rev
+    drv = TrackMapDriver(board_map=bm, name="revkeep", delay=0.68)
+    # Force a clean lap wrap with +10% measured s_since_wrap (triggers lap_length_cm adaptation)
+    drv._prev_bin = 110
+    drv._last_dir = "fwd"
+    drv._s_since_wrap = 440.0
+    drv._bel_fwd[:] = 0.0
+    drv._bel_rev[:] = 0.0
+    drv._bel_fwd[1] = 1.0
+    res_st = LaneResult(np.zeros((5, 2)), 0.0, 0.95, ground=np.stack([np.zeros(40), np.arange(5.0, 45.0)], 1))
+    drv.step(res_st, 0.04, v_est=20.0, omega_dps=0.0, fit_k=0.0)
+    assert bm.lap_length_cm > 405.0
+    assert np.allclose(bm.k_far_rev, custom_rev)
+
+
+def test_trainer_bootstrap_cli_honors_reset_map_flag(monkeypatch, tmp_path):
+    from fpv import trainer
+
+    called = {}
+
+    def fake_bootstrap(name, run_prefix, **kw):
+        called.update(kw)
+        return None, {}
+
+    monkeypatch.setattr(trainer, "bootstrap_map_from_run", fake_bootstrap)
+    monkeypatch.setattr("sys.argv", ["trainer", "--profile", "white", "--profiles-dir", str(tmp_path), "--bootstrap-run", "out/fake"])
+    trainer.main()
+    assert called["reset_map"] is False

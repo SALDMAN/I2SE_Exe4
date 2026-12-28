@@ -131,7 +131,8 @@ def build(a):
     print("recording: OFF (--no-record)" if rec is None else f"recording to {a.out}/{name}_*.mp4 and .csv")
     if a.max_skip > 1:
         print(f"adaptive frame saving: ON (up to 1-in-{a.max_skip} frames on straights, 100% rate in sharp turns)")
-    gov = (SpeedGovernor(target_yaw_dps=a.target_yaw, delay=a.delay, target_speed_cms=a.target_speed)
+    r_turn = max(8.0, float(a.turn_circle or 44.0) / 2.0)
+    gov = (SpeedGovernor(target_yaw_dps=a.target_yaw, delay=a.delay, target_speed_cms=a.target_speed, turn_radius=r_turn)
            if (a.target_yaw > 0 or a.target_speed > 0) else None)
     tmap = None
     if a.profile and not getattr(a, "no_map", False):
@@ -160,19 +161,22 @@ def finalize_run_learning(a, loop, csv_path, orig_path):
     has_map = loop.track_map is not None
     if has_map:
         map_info = loop.track_map.finish_run(
-            off_track=loop._crashed, source="real", already_penalized=loop._crash_recorded,
+            off_track=loop._abort_crashed, source="real", allow_partial=not loop._in_lane_lost,
         )
+        localized_crash = bool(loop._had_localized_crash or map_info.get("crash_penalized", False))
         if loop.track_map.board_map is not None:
             bm = loop.track_map.board_map
             save_map(bm, a.profiles_dir)
             print(f"[map:{a.profile}] saved L={bm.lap_length_cm:.0f}cm | laps={bm.laps_learned} | "
-                  f"runs={bm.runs_learned} | best={bm.best_lpm:.2f} lpm | crash_backoff={map_info.get('crash_penalized', False)}")
+                  f"runs={bm.runs_learned} | best={bm.best_lpm:.2f} lpm | crash_backoff={localized_crash}")
+    else:
+        localized_crash = False
     if csv_path and orig_path:
         active = {k: getattr(a, k) for k in PROFILE_KEYS}
         _, stats, notes = learn_from_run(
             a.profile, csv_path, orig_path, active=active,
             profiles_dir=a.profiles_dir, sim_tune=not a.no_sim_tune,
-            has_track_map=has_map, map_localized_crash=bool(map_info.get("crash_penalized", False)),
+            has_track_map=has_map, map_localized_crash=localized_crash,
         )
         print(format_summary(a.profile, stats, notes))
 

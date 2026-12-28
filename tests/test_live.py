@@ -379,3 +379,110 @@ def test_dry_run_never_saves_track_map_to_disk(tmp_path):
     finalize_run_learning(a_dry, loop, csv_path=None, orig_path=None)
     assert not (tmp_path / "drytest_map.json").exists()
     assert not (map_path("drytest", str(tmp_path)) and (tmp_path / "drytest_map.json").exists())
+
+
+def test_midrun_lane_lost_recovery_allows_later_abort_crash_and_clean_q_stop(tmp_path):
+    from fpv.motion import Motion
+    from fpv.track_map import BoardMap, TrackMapDriver, load_map
+    from run_car import finalize_run_learning, parser
+
+    # Case A: Recover from localized lane_lost at bin 20, later press x (abort_crash) at bin 80 -> BOTH penalized!
+    bm = BoardMap.empty("recov_a")
+    bm.lap_length_cm = 480.0
+    bm.fwd["pace"][:] = 0.85
+    drv = TrackMapDriver(board_map=bm, name="recov_a", delay=0.30, top_speed=20.0)
+    drv._last_locked_bin = 20
+    drv._last_locked_dir = "fwd"
+    drv._t_since_locked = 0.0
+    straight = Sim(track=Track("pink")).render()
+    loop = DriveLoop(FakeCamera(straight), RealCar(dry_run=True), Controller(max_speed=80, min_speed=40),
+                     motion=Motion(0.30, top_speed=20.0), track_map=drv)
+    loop.start(now=0.0)
+    loop.tick(0.04)
+    loop.camera.frame = BLANK
+    t = 0.04
+    for _ in range(30):
+        t += 0.04
+        loop.tick(t)
+    assert loop.state == "lane_lost"
+    assert bm.fwd["pace"][20] < 0.75
+    # Recover cleanly, move lock to bin 80, then operator presses x (abort_crash)
+    loop.camera.frame = straight
+    t += 0.04
+    assert loop.tick(t)[-1] == "driving"
+    drv._last_locked_bin = 80
+    drv._last_locked_dir = "fwd"
+    drv._t_since_locked = 0.0
+    loop.abort_crash()
+    a_go = parser().parse_args(["--go", "--profile", "recov_a", "--profiles-dir", str(tmp_path)])
+    finalize_run_learning(a_go, loop, csv_path=None, orig_path=None)
+    saved = load_map("recov_a", str(tmp_path))
+    assert saved is not None and saved.fwd["pace"][80] < 0.75
+
+    # Case B: Early UNLOCALIZED lane_lost, later recover & lock at clean bin 50, then clean q stop -> bin 50 untouched!
+    bm2 = BoardMap.empty("recov_b")
+    bm2.lap_length_cm = 480.0
+    bm2.fwd["pace"][:] = 0.85
+    drv2 = TrackMapDriver(board_map=bm2, name="recov_b", delay=0.30, top_speed=20.0)
+    loop2 = DriveLoop(FakeCamera(straight), RealCar(dry_run=True), Controller(max_speed=80, min_speed=40),
+                      motion=Motion(0.30, top_speed=20.0), track_map=drv2)
+    loop2.start(now=0.0)
+    loop2.tick(0.04)
+    loop2.camera.frame = BLANK
+    t = 0.04
+    for _ in range(30):
+        t += 0.04
+        loop2.tick(t)
+    assert loop2.state == "lane_lost"
+    # Recover, lock cleanly at bin 50, then operator presses q (clean stop -> no abort_crash)
+    loop2.camera.frame = straight
+    t += 0.04
+    assert loop2.tick(t)[-1] == "driving"
+    drv2._last_locked_bin = 50
+    drv2._last_locked_dir = "fwd"
+    drv2._t_since_locked = 0.0
+    a_go2 = parser().parse_args(["--go", "--profile", "recov_b", "--profiles-dir", str(tmp_path)])
+    finalize_run_learning(a_go2, loop2, csv_path=None, orig_path=None)
+    saved2 = load_map("recov_b", str(tmp_path))
+    assert saved2 is not None and saved2.fwd["pace"][50] >= 0.84
+
+
+def test_stationary_throttle_zero_ignores_visual_shake_in_drive_loop():
+    from fpv.governor import SpeedGovernor
+    from fpv.motion import Motion
+    from fpv.track_map import BoardMap, TrackMapDriver
+
+    bm = BoardMap.empty("shake")
+    drv = TrackMapDriver(board_map=bm, name="shake", delay=0.30, top_speed=20.0)
+    gov = SpeedGovernor(target_yaw_dps=34.0, delay=0.30, target_speed_cms=13.0)
+    gov.speed_cms = 12.0   # simulated camera shake / hand wave while parked!
+
+    class ZeroSpeedCtl:
+        def step(self, res, **_):
+            return 50.0, 0.0
+
+    loop = DriveLoop(FakeCamera(ROAD), RealCar(dry_run=True), ZeroSpeedCtl(),
+                     motion=Motion(0.30, top_speed=20.0), governor=gov, track_map=drv)
+    loop.start(now=0.0)
+    for i in range(1, 20):
+        gov.speed_cms = 12.0
+        loop.tick(i * 0.04)
+    assert drv._s_cum == 0.0
+
+
+def test_go_and_run_sim_profile_do_not_overwrite_map_without_save_flag(tmp_path):
+    from fpv.track_map import BoardMap, load_map, save_map
+    import go
+    import run_sim
+
+    bm = BoardMap.empty("realwhite")
+    bm.lap_length_cm = 366.2
+    save_map(bm, profiles_dir=str(tmp_path))
+    # Verify go.py CLI helper recognizes --save-map defaulting to False
+    _, save_flag = go._pop_flag(["--profile", "realwhite"], "--save-map", False, False)
+    assert save_flag is False
+    # Verify run_sim.py parser supports --save-map defaulting to False
+    ap = run_sim.build_parser()
+    assert ap.parse_args(["--profile", "realwhite"]).save_map is False
+    assert ap.parse_args(["--profile", "realwhite", "--save-map"]).save_map is True
+    assert load_map("realwhite", str(tmp_path)).lap_length_cm == pytest.approx(366.2)

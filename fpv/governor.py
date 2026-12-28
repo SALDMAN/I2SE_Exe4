@@ -26,9 +26,11 @@ _CELL_G = (_GZ_MAX - _GZ_MIN) / _GH   # 0.4 cm/px
 class SpeedGovernor:
     """Closed-loop throttle step offset controller driven by live camera speed and yaw."""
 
-    def __init__(self, target_yaw_dps=34.0, delay=0.70, min_offset=-3.0, max_offset=1.5, target_speed_cms=0.0):
+    def __init__(self, target_yaw_dps=34.0, delay=0.70, min_offset=-3.0, max_offset=1.5,
+                 target_speed_cms=0.0, turn_radius=22.0):
         self.target_yaw_dps = float(target_yaw_dps)
         self.target_speed_cms = float(target_speed_cms)
+        self.turn_radius = max(5.0, float(turn_radius))
         self.delay = float(delay)
         self.min_offset = float(min_offset)
         self.max_offset = float(max_offset)
@@ -144,7 +146,7 @@ class SpeedGovernor:
         cruise_mode = speed_cms is not None and self.target_speed_cms > 0
 
         # In turns, bird's-eye Sobel-Y underestimates forward speed; lower-bound using arc speed |omega|*R
-        v_eff = max(self.speed_cms, abs(math.radians(self.omega_dps)) * 22.0) if cruise_mode else 0.0
+        v_eff = max(self.speed_cms, abs(math.radians(self.omega_dps)) * self.turn_radius) if cruise_mode else 0.0
 
         delayed = self._delayed_command(now)
         launched = self._t0 is not None and (now - self._t0) >= self.delay + 0.35

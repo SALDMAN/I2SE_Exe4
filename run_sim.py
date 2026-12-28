@@ -107,7 +107,7 @@ def run(laps=1, max_time=60.0, fps=25.0, out="out", name="sim", show=False, seed
                 map_loc_conf=round(map_loc, 3), map_laps_learned=map_laps)
 
 
-if __name__ == "__main__":
+def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--laps", type=int, default=1)
     ap.add_argument("--time", type=float, default=60.0)
@@ -122,7 +122,12 @@ if __name__ == "__main__":
     ap.add_argument("--profile", default=None, help="simulate using a learned car profile from profiles/<name>.json")
     ap.add_argument("--no-map", action="store_true", help="disable board lap-map learning/feedforward")
     ap.add_argument("--reset-map", action="store_true", help="ignore any saved board map and learn from scratch")
-    a = ap.parse_args()
+    ap.add_argument("--save-map", action="store_true", help="persist updated board map back to profiles/<profile>_map.json")
+    return ap
+
+
+if __name__ == "__main__":
+    a = build_parser().parse_args()
     if a.profile:
         from fpv.learner import load_profile
         from fpv.track_map import TrackMapDriver, load_map, save_map
@@ -133,6 +138,11 @@ if __name__ == "__main__":
         tmap = None
         if not a.no_map:
             bm = None if a.reset_map else load_map(a.profile)
+            if bm is not None:
+                tr_len = float(Track(tr, col).length)
+                ratio = tr_len / max(bm.lap_length_cm, 1.0)
+                if ratio < 0.65 or ratio > 1.40:
+                    print(f"[map:{a.profile}] note: sim track '{tr}' ({tr_len:.0f}cm) differs in scale from saved map ({bm.lap_length_cm:.0f}cm); pass --reset-map to map the sim track")
             tmap = TrackMapDriver(board_map=bm, name=a.profile, delay=float(p["delay"]),
                                   top_speed=float(p["top_speed"]), turn_circle=float(p["turn_circle"]),
                                   target_yaw=float(p.get("target_yaw", 36.0)), source="sim")
@@ -142,7 +152,7 @@ if __name__ == "__main__":
                 max_steer=ms, assumed_steer=ms, physics=p.get("physics"), max_skip=a.max_skip,
                 reverse=a.reverse, track_map=tmap,
                 max_speed=float(p["max_speed"]), min_speed=float(p["min_speed"]))
-        if tmap is not None and tmap.board_map is not None:
+        if a.save_map and tmap is not None and tmap.board_map is not None:
             save_map(tmap.board_map)
     else:
         r = run(a.laps, a.time, out=a.out, show=not a.headless, track=a.track, colors=a.colors, target=a.target,

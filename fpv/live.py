@@ -117,8 +117,8 @@ class DriveLoop:
         self._last_seq = -1
         self._prev_map_t = None
         self._in_lane_lost = False
-        self._crashed = False
-        self._crash_recorded = False
+        self._abort_crashed = False
+        self._had_localized_crash = False
         self._turn_radius = max(8.0, float(track_map.turn_circle) / 2.0) if track_map is not None else 14.0
         self._lock = threading.RLock()
 
@@ -145,7 +145,7 @@ class DriveLoop:
     def abort_crash(self):
         """Operator crash-abort stop (e.g. `x` key): marks run as crashed for map corner penalty."""
         with self._lock:
-            self._crashed = True
+            self._abort_crashed = True
             self.stop()
 
     def tick(self, now=None):
@@ -185,14 +185,18 @@ class DriveLoop:
                     if self.result.confidence >= MIN_CONFIDENCE:
                         self.last_seen = now
                     if self.governor is not None and self.running:
-                        p_hint = self.map_out["pace_hint"] if self.map_out is not None else None
-                        p_alpha = self.map_out["alpha"] if self.map_out is not None else 0.0
+                        use_map = self.map_out is not None and self.result.confidence >= 0.45
+                        p_hint = self.map_out["pace_hint"] if use_map else None
+                        p_alpha = self.map_out["alpha"] if use_map else 0.0
                         self.step_offset = self.governor.update(frame, now, pace_hint=p_hint, pace_alpha=p_alpha)
 
             if self.running and self.track_map is not None and (did_detect or did_skip) and self.result is not None:
                 dt_m = 0.04 if self._prev_map_t is None else min(0.2, max(1e-3, now - self._prev_map_t))
                 self._prev_map_t = now
-                if self.governor is not None and self.governor.target_speed_cms > 0:
+                if self.speed <= 5.0 and self.motion.v < 1.0:
+                    v_est = 0.0
+                    omega_dps = 0.0
+                elif self.governor is not None and self.governor.target_speed_cms > 0:
                     v_vis = max(self.governor.speed_cms, abs(math.radians(self.governor.omega_dps)) * self._turn_radius)
                     if v_vis > 1.0 and self.speed > 10.0:
                         v_est = 0.65 * v_vis + 0.35 * self.motion.v
@@ -212,10 +216,9 @@ class DriveLoop:
             if self.state == "lane_lost":
                 if not self._in_lane_lost:
                     self._in_lane_lost = True
-                    self._crashed = True
                     if self.track_map is not None:
                         if self.track_map.record_crash(source="real"):
-                            self._crash_recorded = True
+                            self._had_localized_crash = True
             elif self.state == "driving":
                 self._in_lane_lost = False
 

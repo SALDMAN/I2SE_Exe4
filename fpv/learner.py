@@ -241,7 +241,7 @@ def fit_physics(profile, stats):
     # Small residual trim bias (in wheel % around 50)
     cy = stats.get("center_yaw") or 0.0
     trim_bias = round(float(np.clip(50.0 - cy * 0.15, 46.0, 54.0)), 1)
-    phys = dict(
+    return dict(
         delay=round(delay, 2),
         top_speed=round(top_speed, 1),
         left_steer_deg=round(left_deg, 1),
@@ -249,9 +249,6 @@ def fit_physics(profile, stats):
         trim_bias=trim_bias,
         steer_expo=round(float(profile.get("steer_expo", 0.0)), 3),
     )
-    if stats.get("turn_drag") is not None:
-        phys["turn_drag"] = round(float(np.clip(stats["turn_drag"], 0.0, 0.7)), 3)
-    return phys
 
 
 def update_profile(profile, stats, active=None, skip_crash_cut=False):

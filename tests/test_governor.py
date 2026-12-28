@@ -138,3 +138,14 @@ def test_governor_pace_hint_pre_brakes_and_respects_overspeed_cut():
     # Full straight pace_hint=1.0 while overspeeding (24 cm/s) must still apply emergency braking (suppress +ff)
     off_over = gov.update_from_motion(0.0, 24.0, 1.68, 0.04, pace_hint=1.0, pace_alpha=1.0)
     assert off_over < -0.50
+
+
+def test_governor_uses_configured_turn_radius_for_corner_arc_speed():
+    # At 45 deg/s (0.785 rad/s): with R=22 cm, arc speed = 17.3 cm/s (>1.16*13.5 -> brakes!).
+    # With real white-board turn_radius=14.0 cm, arc speed = 11.0 cm/s (clean cruise -> no false brake!).
+    gov_big = SpeedGovernor(target_yaw_dps=40.0, delay=0.68, target_speed_cms=13.5, turn_radius=22.0)
+    gov_real = SpeedGovernor(target_yaw_dps=40.0, delay=0.68, target_speed_cms=13.5, turn_radius=14.0)
+    off_big = gov_big.update_from_motion(45.0, 6.0, 1.0, 0.04)
+    off_real = gov_real.update_from_motion(45.0, 6.0, 1.0, 0.04)
+    assert off_big < -0.05
+    assert off_real == 0.0

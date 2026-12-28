@@ -152,26 +152,70 @@ class BoardMap:
 
     @classmethod
     def from_dict(cls, d):
-        if not isinstance(d, dict) or d.get("version") != MAP_VERSION:
-            return None
-        if int(d.get("bins", 0)) != MAP_BINS:
-            return None
-        for key in ("name", "lap_length_cm", "k_ref", "k_far_ref", "omega_cm_ref", "fwd", "rev"):
-            if key not in d:
+        def _vec(val):
+            if not isinstance(val, list) or len(val) != MAP_BINS:
                 return None
-        if len(d["k_ref"]) != MAP_BINS or len(d["k_far_ref"]) != MAP_BINS or len(d["omega_cm_ref"]) != MAP_BINS:
+            if any(v is None or isinstance(v, bool) for v in val):
+                return None
+            arr = np.asarray(val, dtype=np.float64)
+            if arr.ndim != 1 or len(arr) != MAP_BINS or not np.all(np.isfinite(arr)):
+                return None
+            return arr
+
+        if not isinstance(d, dict):
             return None
-        if len(d["fwd"].get("pace", [])) != MAP_BINS or len(d["rev"].get("pace", [])) != MAP_BINS:
+        ver = d.get("version")
+        if isinstance(ver, bool) or ver != MAP_VERSION:
             return None
+        bins = d.get("bins")
+        if isinstance(bins, bool) or not isinstance(bins, (int, float)) or int(bins) != MAP_BINS:
+            return None
+        name = d.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return None
+        lap_len = d.get("lap_length_cm")
+        if isinstance(lap_len, bool) or not isinstance(lap_len, (int, float)) or not math.isfinite(lap_len) or float(lap_len) <= 0.0:
+            return None
+
+        k_ref = _vec(d.get("k_ref"))
+        k_far_ref = _vec(d.get("k_far_ref"))
+        omega_cm_ref = _vec(d.get("omega_cm_ref"))
+        if k_ref is None or k_far_ref is None or omega_cm_ref is None:
+            return None
+        k_far_rev = None
+        if "k_far_rev" in d and d["k_far_rev"] is not None:
+            k_far_rev = _vec(d["k_far_rev"])
+            if k_far_rev is None:
+                return None
+
+        def _sched(s):
+            if not isinstance(s, dict):
+                return None
+            pace = _vec(s.get("pace"))
+            sff = _vec(s.get("steer_ff"))
+            if pace is None or sff is None:
+                return None
+            vis = np.zeros(MAP_BINS, dtype=np.float64)
+            if "visits" in s and s["visits"] is not None:
+                vis = _vec(s["visits"])
+                if vis is None:
+                    return None
+            return {"pace": pace, "steer_ff": sff, "visits": vis}
+
+        fwd = _sched(d.get("fwd"))
+        rev = _sched(d.get("rev"))
+        if fwd is None or rev is None:
+            return None
+
         return cls(
-            name=d["name"],
-            lap_length_cm=float(d["lap_length_cm"]),
-            k_ref=d["k_ref"],
-            k_far_ref=d["k_far_ref"],
-            omega_cm_ref=d["omega_cm_ref"],
-            k_far_rev=d.get("k_far_rev"),
-            fwd=d["fwd"],
-            rev=d["rev"],
+            name=name,
+            lap_length_cm=float(lap_len),
+            k_ref=k_ref,
+            k_far_ref=k_far_ref,
+            omega_cm_ref=omega_cm_ref,
+            k_far_rev=k_far_rev,
+            fwd=fwd,
+            rev=rev,
             laps_learned=d.get("laps_learned", 0),
             runs_learned=d.get("runs_learned", 0),
             best_lap_s=d.get("best_lap_s"),
@@ -189,7 +233,7 @@ def load_map(name, profiles_dir=PROFILES_DIR):
         with open(p, encoding="utf-8") as f:
             data = json.load(f)
         return BoardMap.from_dict(data)
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
 
 
@@ -319,7 +363,8 @@ class TrackMapDriver:
                     if 0.65 * L <= self._s_since_wrap <= 1.40 * L and loc_conf >= 0.75:
                         if abs(self._s_since_wrap - L) / L > 0.04:
                             self.board_map.lap_length_cm = 0.65 * L + 0.35 * self._s_since_wrap
-                            self.board_map.k_far_rev = _bend_from_k(-self.board_map.k_ref[::-1], self.board_map.lap_length_cm)
+                            if float(self.board_map.rev["visits"].sum()) < MAP_BINS:
+                                self.board_map.k_far_rev = _bend_from_k(-self.board_map.k_ref[::-1], self.board_map.lap_length_cm)
                     self._lap_count += 1
                     self.on_lap_complete(lap_time_s=self._t_since_wrap, source=self.source)
                     self._s_since_wrap = 0.0
@@ -500,14 +545,14 @@ class TrackMapDriver:
             sched["steer_ff"][j] *= 0.5
         return True
 
-    def finish_run(self, off_track=False, source="sim", already_penalized=False):
+    def finish_run(self, off_track=False, source="sim", already_penalized=False, allow_partial=True):
         """Finalize a run: apply crash backoff if `off_track`, or partial clean update if >=25% lap driven."""
         info = dict(off_track=bool(off_track), crash_penalized=False, laps_learned=0)
         if self.board_map is None:
             return info
         if off_track:
             info["crash_penalized"] = True if already_penalized else self.record_crash(source=source)
-        elif len(self._lap_samples) >= 40:
+        elif allow_partial and len(self._lap_samples) >= 40:
             bins_seen = len({int(r[0]) for r in self._lap_samples if r[1] == self._last_dir})
             if bins_seen >= int(0.25 * MAP_BINS):
                 self.on_lap_complete(lap_time_s=None, source=source)
