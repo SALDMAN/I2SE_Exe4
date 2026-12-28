@@ -34,11 +34,11 @@ def _circular_shift(arr, shift):
 
 
 def _bend_from_k(k_arr, lap_length_cm):
-    """Estimate forward-looking road bend (rad over ~8..28 cm ahead) from a curvature array k(s)."""
+    """Estimate forward-looking road bend (rad over ~8..30 cm ahead) from a curvature array k(s)."""
     n = len(k_arr)
     bin_cm = max(1.0, float(lap_length_cm) / n)
     b0 = max(1, int(round(8.0 / bin_cm)))
-    b1 = max(b0 + 1, int(round(28.0 / bin_cm)))
+    b1 = max(b0 + 1, int(round(30.0 / bin_cm)))
     out = np.zeros(n, dtype=np.float64)
     idx = np.arange(n)
     for off in range(b0, b1 + 1):
@@ -312,7 +312,7 @@ class TrackMapDriver:
         alpha = float(np.clip((loc_conf - LOC_MIN_CONF) / (LOC_FULL_CONF - LOC_MIN_CONF), 0.0, 1.0))
 
         # Check lap wrap, online lap_length_cm adaptation, and online lap-end ILC
-        if self._prev_bin is not None and direction == self._last_dir and loc_conf >= LOC_MIN_CONF:
+        if self._prev_bin is not None and direction == self._last_dir and loc_conf >= 0.50:
             if self._prev_bin > int(0.80 * MAP_BINS) and i_hat < int(0.20 * MAP_BINS):
                 L = self.board_map.lap_length_cm
                 if self._s_since_wrap >= 0.65 * L:
@@ -345,14 +345,16 @@ class TrackMapDriver:
             sched = bm.sched_for(direction)
             k_act, _, _ = bm.ref_for(direction)
             v_look = max(v_est, 0.45 * self.top_speed)
-            lead_s = int(round(v_look * (self.delay + 0.08) / bin_cm))
+            lead_s = int(round(v_look * (self.delay + 0.06) / bin_cm))
             j_s = (i_hat + lead_s) % MAP_BINS
-            raw_ff = float(sched["steer_ff"][j_s] + 180.0 * k_act[j_s])
-            steer_ff = float(alpha * np.clip(raw_ff, -22.0, 22.0))
+            raw_ff = float(sched["steer_ff"][j_s] + 110.0 * k_act[j_s])
+            steer_ff = float(alpha * np.clip(raw_ff, -15.0, 15.0))
 
-            brake_bins = max(2, int(round(v_look * (self.delay + 0.35) / bin_cm)))
-            brk_idx = (i_hat + np.arange(brake_bins + 1)) % MAP_BINS
-            pace_hint = float(np.min(sched["pace"][brk_idx]))
+            # Look ahead to where throttle commands actually take effect (delay + speed-ramp lead)
+            # without backward-blocking corner exits
+            lead_p = max(1, int(round(v_look * (self.delay + 0.16) / bin_cm)))
+            p_idx = (i_hat + np.arange(max(1, lead_p - 1), lead_p + 3)) % MAP_BINS
+            pace_hint = float(np.min(sched["pace"][p_idx]))
 
         return dict(
             steer_ff=steer_ff, pace_hint=pace_hint, alpha=alpha, loc_conf=loc_conf,
@@ -405,30 +407,43 @@ class TrackMapDriver:
             if min_gap is not None:
                 min_gap_lap = min(min_gap_lap, min_gap)
 
-            # Composite bin stress in [0, 1]
-            s_err = max(0.0, (max_err - 0.14) / 0.22)
-            s_sat = max(0.0, (sat_frac - 0.25) / 0.45)
-            s_conf = max(0.0, (0.60 - min_conf) / 0.35)
-            s_yaw = max(0.0, (max_yaw - 1.35 * self.target_yaw) / max(self.target_yaw, 15.0)) if self.target_yaw > 0 else 0.0
-            s_gap = max(0.0, (1.5 - min_gap) / 1.0) if min_gap is not None else 0.0
+            # Composite bin stress in [0, 1] with hysteresis hold-band [0.30, 0.55) to prevent crash oscillation
+            if min_gap is not None:
+                # Simulator has exact physical road margin (`edge_gap`):
+                # gap >= 1.30 cm -> clean (<0.30, speed up); 0.85..1.30 cm -> hold; gap <= 0.85 cm -> back off.
+                # Do NOT false-penalize full wheel lock (`sat_frac`) in a clean hairpin with >1.3 cm margin!
+                s_gap = max(0.0, (1.75 - min_gap) / 1.65)
+                s_err = max(0.0, (max_err - 0.34) / 0.25)
+                s_sat = 0.0
+                s_conf = max(0.0, (0.35 - min_conf) / 0.30)
+                s_yaw = 0.0
+            else:
+                s_gap = 0.0
+                s_err = max(0.0, (max_err - 0.18) / 0.22)
+                s_sat = max(0.0, (sat_frac - 0.45) / 0.45)
+                s_conf = max(0.0, (0.50 - min_conf) / 0.35)
+                s_yaw = max(0.0, (max_yaw - 1.35 * self.target_yaw) / max(self.target_yaw, 15.0)) if self.target_yaw > 0 else 0.0
             stress = min(1.0, max(s_err, s_sat, s_conf, s_yaw, s_gap))
 
-            if stress < 0.25:
-                delta_p[i] = max(delta_p[i], 0.05)
+            if stress < 0.30:
+                up_step = 0.07 if sched["visits"][i] <= 4.0 else 0.03
+                delta_p[i] = max(delta_p[i], up_step)
             elif stress >= 0.55:
-                brk_w = max(3, int(round(mean_v * (self.delay + 0.30) / bin_cm)))
+                # Apply backoff over physical deceleration distance only (step() already adds transport `delay`)
+                brk_w = max(3, int(round(mean_v * 0.35 / bin_cm)))
                 for off in range(brk_w + 1):
                     j = (i - off) % MAP_BINS
                     taper = 0.5 + 0.5 * (1.0 - off / max(1, brk_w))
                     delta_p[j] = min(delta_p[j], -0.09 * taper)
 
-            # Causal steering feedforward ILC: shift residual error back by `delay`
+            # Gentle, heavily damped causal steering feedforward ILC with deadband (never winds up against Motion.correct)
             lead_i = int(round(mean_v * self.delay / bin_cm))
             act = (i - lead_i) % MAP_BINS
-            new_ff[act] = float(np.clip(0.95 * new_ff[act] + 18.0 * np.clip(mean_err, -0.40, 0.40), -22.0, 22.0))
+            err_adj = mean_err if abs(mean_err) >= 0.06 else 0.0
+            new_ff[act] = float(np.clip(0.85 * new_ff[act] + 9.0 * np.clip(err_adj, -0.35, 0.35), -12.0, 12.0))
             sched["visits"][i] += 1.0
 
-            # Slow geometry EMA on clean frames
+            # Slow geometry EMA on clean frames (faster initial lock for rev's k_far_rev)
             mean_conf = float(np.mean(confs))
             if mean_conf >= 0.75:
                 beta = 0.12
@@ -441,12 +456,13 @@ class TrackMapDriver:
                     bm.omega_cm_ref[i] = (1.0 - beta) * bm.omega_cm_ref[i] + beta * mo
                 else:
                     ci = MAP_BINS - 1 - i
+                    beta_far = 0.65 if sched["visits"][i] <= 2.0 else beta
                     bm.k_ref[ci] = (1.0 - beta) * bm.k_ref[ci] + beta * (-mk)
-                    bm.k_far_rev[i] = (1.0 - beta) * bm.k_far_rev[i] + beta * mb
+                    bm.k_far_rev[i] = (1.0 - beta_far) * bm.k_far_rev[i] + beta_far * mb
                     bm.omega_cm_ref[ci] = (1.0 - beta) * bm.omega_cm_ref[ci] + beta * (-mo)
 
         sched["pace"] = np.clip(sched["pace"] + _circular_smooth(delta_p, (0.2, 0.6, 0.2)), 0.0, 1.0)
-        sched["steer_ff"] = np.clip(_circular_smooth(new_ff, (0.2, 0.6, 0.2)), -22.0, 22.0)
+        sched["steer_ff"] = np.clip(_circular_smooth(new_ff, (0.2, 0.6, 0.2)), -12.0, 12.0)
         bm.laps_learned += 1
 
         lpm = (60.0 / lap_time_s) if (lap_time_s is not None and lap_time_s > 2.0) else 0.0
@@ -480,18 +496,8 @@ class TrackMapDriver:
         for off in range(n_bins + 1):
             j = (b0 - off) % MAP_BINS
             taper = 0.5 + 0.5 * (1.0 - off / max(1, n_bins))
-            sched["pace"][j] = float(np.clip(sched["pace"][j] - 0.18 * taper, 0.0, 1.0))
-        # Also nudge pre-steer slightly in the direction of recent error before crash
-        if self._lap_samples:
-            recent = [r for r in self._lap_samples[-15:] if r[1] == direction]
-            if recent:
-                mean_err = float(np.mean([r[2] for r in recent]))
-                mean_v = float(np.mean([r[6] for r in recent]))
-                lead = int(round(mean_v * self.delay / bin_cm))
-                act = (b0 - lead) % MAP_BINS
-                for off in (-1, 0, 1):
-                    j = (act + off) % MAP_BINS
-                    sched["steer_ff"][j] = float(np.clip(sched["steer_ff"][j] + 10.0 * np.clip(mean_err, -0.4, 0.4), -22.0, 22.0))
+            sched["pace"][j] = float(np.clip(sched["pace"][j] - 0.20 * taper, 0.0, 1.0))
+            sched["steer_ff"][j] *= 0.5
         return True
 
     def finish_run(self, off_track=False, source="sim", already_penalized=False):
@@ -563,9 +569,9 @@ class TrackMapDriver:
         k_far_ref = _circular_smooth(np.interp(s_bins, s_vals, arr[:, 2]))
         omega_ref = _circular_smooth(np.interp(s_bins, s_vals, arr[:, 3]))
 
-        # Initialize conservative curvature-derived pace for both directions
+        # Initialize curvature-derived pace for both directions
         k_mag = _circular_smooth(_circular_smooth(np.abs(k_ref)))
-        pace_fwd = np.clip(0.92 - 9.0 * k_mag, 0.25, 0.92)
+        pace_fwd = np.clip(0.95 - 7.5 * k_mag, 0.35, 0.95)
         pace_rev = pace_fwd[::-1].copy()
 
         bm = BoardMap(

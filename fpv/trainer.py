@@ -74,7 +74,16 @@ def train_board_map(
         board_map=bm, name=name, delay=float(delay), top_speed=float(top_speed),
         turn_circle=turn_circle, target_yaw=target_yaw, source="sim",
     )
-    n_pts = len(Track(track, colors).center)
+    base_tr = Track(track, colors)
+    n_pts = len(base_tr.center)
+    # Candidate safe start positions (low curvature, like placing a car on a straight/gentle section)
+    tang = base_tr.tangent
+    ang = np.unwrap(np.arctan2(tang[:, 1], tang[:, 0]))
+    ds_tr = max(0.1, float(base_tr.length) / n_pts)
+    k_tr = np.abs(np.gradient(ang) / ds_tr)
+    safe_starts = np.where(k_tr < 0.015)[0]
+    if len(safe_starts) == 0:
+        safe_starts = np.arange(n_pts)
     rng = np.random.default_rng(seed)
 
     ep_logs = []
@@ -89,9 +98,11 @@ def train_board_map(
         if randomized:
             ep_phys["speed_scale"] = float(ep_phys.get("speed_scale", 1.0)) * float(rng.uniform(0.90, 1.10))
             ep_delay = max(0.0, float(delay) + float(rng.uniform(-0.03, 0.03)))
-            start_idx = int(rng.integers(0, n_pts))
+            s_pick = int(rng.choice(safe_starts))
+            start_idx = (n_pts - 1 - s_pick) if reverse else s_pick
         elif not cold and ep > 2 and ep < episodes - 1:
-            start_idx = int(rng.integers(0, n_pts))
+            s_pick = int(rng.choice(safe_starts))
+            start_idx = (n_pts - 1 - s_pick) if reverse else s_pick
 
         # Cold start Lap 1 uses conservative speed so it maps the full loop cleanly before pushing speed
         ep_max_spd = min(float(max_speed), 72.0) if cold else float(max_speed)
@@ -118,7 +129,8 @@ def train_board_map(
             d_tag = "REV" if reverse else "FWD"
             r_tag = " rnd" if randomized else ""
             print(f"[train:{name}] ep {ep:2d}/{episodes} {d_tag}{r_tag}: {lpm:.2f} laps/min "
-                  f"(laps={r['laps']}, off={r['off_track']}, gap={r['min_edge_gap_cm']:.2f}cm, loc={r['map_loc_conf']:.2f})")
+                  f"(laps={r['laps']}, off={r['off_track']}, gap={r['min_edge_gap_cm']:.2f}cm, loc={r['map_loc_conf']:.2f})",
+                  flush=True)
 
     saved_path = None
     if drv.board_map is not None:
