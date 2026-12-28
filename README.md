@@ -1,4 +1,4 @@
-﻿# Ex4 â€” The Amazing Race: autonomous FPV control of a mini RC car
+﻿# Ex4” The Amazing Race: autonomous FPV control of a mini RC car
 
 ## Problem
 Given the live FPV video of a mini RC car, compute â€” in real time â€” the lane middle and the controls
