@@ -1,8 +1,8 @@
-# Ex4 — The Amazing Race: autonomous FPV control of a mini RC car
+﻿# Ex4 â€” The Amazing Race: autonomous FPV control of a mini RC car
 
 ## Problem
-Given the live FPV video of a mini RC car, compute — in real time — the lane middle and the controls
-(**Wheel** 0–100 %, 50 % = straight; **Speed** 0–100 %, no reverse) so the car drives as many laps as possible in
+Given the live FPV video of a mini RC car, compute â€” in real time â€” the lane middle and the controls
+(**Wheel** 0â€“100 %, 50 % = straight; **Speed** 0â€“100 %, no reverse) so the car drives as many laps as possible in
 one minute, without leaving the lane and **without a human in the loop**.
 
 ## Result
@@ -11,8 +11,8 @@ On the white board the real car drove **4.70 laps in 59.99 s** (run `car_2026122
 
 | | before | after |
 |---|---|---|
-| Picture delay (RTSP → detector) | 0.72 s | **0.12 s** |
-| Laps in 60 s (white board) | 1.6 – 2.8 | **4.3 – 4.7** |
+| Picture delay (RTSP â†’ detector) | 0.72 s | **0.12 s** |
+| Laps in 60 s (white board) | 1.6 â€“ 2.8 | **4.3 â€“ 4.7** |
 
 Videos of 17 full-length runs are in [out/](out) (`*_original.mp4` = camera, `*_overlay.mp4` = what the car sees and decides).
 
@@ -27,17 +27,17 @@ camera (RTSP, 1 decode thread, no buffering)
    -> RealCar       (fpv/car.py)        UDP to the car, only with --go
 Recorder (fpv/recorder.py) saves original video, overlay video and CSV for every run.
 ```
-- **Detector** — classical OpenCV, no training data. Works on white boards, pink boards and the printed mat.
-- **Late picture** — the commands sent since the frame was taken are replayed, so steering uses the car's current pose.
-- **Board map (new)** — every lap the car stores curvature and the speed it could safely hold in 120 angular bins of the
+- **Detector** â€” classical OpenCV, no training data. Works on white boards, pink boards and the printed mat.
+- **Late picture** â€” the commands sent since the frame was taken are replayed, so steering uses the car's current pose.
+- **Board map (new)** â€” every lap the car stores curvature and the speed it could safely hold in 120 angular bins of the
   board. It localizes itself in either driving direction, then looks ahead: turns start on time and speed rises on
   straights. A lap-to-lap learner (ILC) adds speed where it was safe and removes it where the car got close to an edge.
   Maps are in [profiles/white_map.json](profiles/white_map.json) and [profiles/pink_s_map.json](profiles/pink_s_map.json).
-- **Digital-twin simulator** — [fpv/sim.py](fpv/sim.py) reproduces delay, steering asymmetry, motor dead-band and
+- **Digital-twin simulator** â€” [fpv/sim.py](fpv/sim.py) reproduces delay, steering asymmetry, motor dead-band and
   turning drag measured on the real car; [fpv/trainer.py](fpv/trainer.py) trains the map in it for many laps, in both directions.
-- **Learner** — after each `--go` run [fpv/learner.py](fpv/learner.py) measures delay, trim and yaw from the recorded video and
+- **Learner** â€” after each `--go` run [fpv/learner.py](fpv/learner.py) measures delay, trim and yaw from the recorded video and
   updates `profiles/<board>.json`.
-- **Safety stops** — no new picture for 0.5 s, road lost for 1 s, time up, or program end.
+- **Safety stops** â€” no new picture for 0.5 s, road lost for 1 s, time up, or program end.
 
 ## Quick start (Python 3.10+)
 ```
@@ -62,7 +62,7 @@ First-time calibration: [docs/test_guide.md](docs/test_guide.md).
 ```
 .\.venv\Scripts\python run_sim.py --track board2 --colors white --profile white --headless --laps 5
 .\.venv\Scripts\python run_sim.py --track board2 --reverse --profile white      # other direction
-.\.venv\Scripts\python go.py --train                                            # multi-lap map training
+.\.venv\Scripts\python go.py --profile white --train 20                         # train the map over 20 simulated episodes
 ```
 Boards: `board1`, `board2`, `pink`, `pink_s`, `yair`, `oval`; colours `white`, `pink`, `dark`.
 `--save-map` writes the learned map back to `profiles/<name>_map.json` (off by default so a real map is never overwritten by a simulation).
