@@ -58,3 +58,31 @@ def test_never_follows_a_road_behind_a_solid_line(i, lateral, turned):
     sim.yaw = math.atan2(*tr.tangent[i][::-1]) + turned
     res = LaneDetector().detect(sim.render())
     assert res.confidence < 0.4 or np.hypot(*res.ground.T).min() < 11
+
+
+def test_aim_turns_right_into_sharp_crossing_road():
+    """A road crossing 75 deg to the right 20 cm ahead must steer right, never backward/left."""
+    from fpv.detector import aim
+    s = np.arange(-20.0, 40.0, 0.5)
+    a = math.radians(75.0)
+    ground = np.stack([s * math.sin(a), 20.0 + s * math.cos(a)], 1)
+    assert aim(ground) > 0.25
+
+
+def test_dash_x_handles_arc_behind_camera():
+    """An extreme arc whose samples all fall behind z = 3 must not crash with empty argmin."""
+    x = LaneDetector._dash_x(np.array([25.0, 1.4, 0.08]))
+    assert np.isfinite(x)
+
+
+def test_far_horizon_spots_upcoming_sharp_corner_before_near_arc():
+    """On a straight approaching a 90 deg corner at z~45 cm, ground extends into the bend early."""
+    tr = Track("board2", "white")
+    sim = Sim(25.0, 0, tr)
+    sim.pos = tr.center[1100]
+    sim.yaw = math.atan2(tr.tangent[1100, 1], tr.tangent[1100, 0])
+    det = LaneDetector()
+    res = det.detect(sim.render())
+    assert res.confidence > 0.8 and res.ground is not None
+    # Near road is still straight (|error| < 0.1), yet far end of ground curves sharply right (> +6 cm)
+    assert abs(res.error) < 0.10 and res.ground[-1, 0] > 6.0

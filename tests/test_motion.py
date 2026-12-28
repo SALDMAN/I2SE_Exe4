@@ -117,3 +117,39 @@ def test_a_slow_car_remembers_the_road_longer():
         after[round((i - 50) * 0.04, 2)] = m.correct(WRONG_ROAD, i * 0.04).error
     assert after[2.0] > 0                       # 10 cm further: still in the same bend
     assert after[4.0] < 0                       # but not forever, the car may have been moved by hand
+
+
+def test_accepts_sharp_90_deg_corner_immediately():
+    """A high-confidence sharp corner right ahead must not be rejected as a parallel wrong road."""
+    m = Motion(0.4, top_speed=45)
+    for i in range(25):
+        m.sent(50, 60, i * 0.04)
+        m.correct(res(AHEAD - (4, 0)), i * 0.04)
+    s = np.arange(-20.0, 40.0, 0.5)
+    a = math.radians(80.0)
+    corner = np.stack([s * math.sin(a), 32.0 + s * math.cos(a)], 1)
+    out = m.correct(res(corner, conf=0.60), 1.0)
+    assert out.confidence >= 0.55 and out.error > 0.25
+
+
+def test_predict_advances_road_on_skipped_frames_and_adaptive_skip_scales_with_risk():
+    from fpv.motion import adaptive_skip
+    m = Motion(0.4, top_speed=20.0)
+    r0 = res(AHEAD + (2, 0))
+    for i in range(15):
+        t = i * 0.04
+        m.sent(50, 80, t)
+        m.correct(r0, t)
+    # Skip 2 frames while turning right -> predict() must shift the straight road to the left
+    m.sent(90, 80, 0.60)
+    p1 = m.predict(r0, 0.64)
+    m.sent(90, 80, 0.64)
+    p2 = m.predict(r0, 0.68)
+    assert p1.ground is not None and p2.error < p1.error
+
+    # Straight at 16 cm/s skips frames; sharp bend, low confidence, far bend, yaw onset, or high v*delay stay at 0
+    assert adaptive_skip(res(AHEAD, conf=0.95), 50.0, 16.0, delay=0.78, max_skip=4) >= 2
+    assert adaptive_skip(res(AHEAD, conf=0.95), 50.0, 16.0, delay=0.78, max_skip=4, omega_dps=20.0) == 0
+    assert adaptive_skip(res(AHEAD, conf=0.50), 50.0, 16.0, delay=0.78, max_skip=4) == 0
+    assert adaptive_skip(res(AHEAD, conf=0.95), 50.0, 16.0, delay=0.78, max_skip=4, far_active=True) == 0
+    assert adaptive_skip(res(AHEAD, conf=0.95), 50.0, 45.0, delay=0.70, max_skip=4) == 0
