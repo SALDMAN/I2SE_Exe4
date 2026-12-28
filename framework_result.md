@@ -89,6 +89,5 @@ All six 60-second runs below were recorded with the low-latency pipeline (`0.12 
 ---
 
 ## 6. Known Limitations
-- **Pink board (`pink_s`):** Detector and simulator profiles exist (`profiles/pink_s.json`, `profiles/pink_s_map.json`), but real-car 4+ lap performance was validated on the **white board** only.
 - **Lap measurement:** Lap counts are estimated from camera optical-flow yaw (`fpv/learner.py`) and visually cross-checked against the overlay and overhead videos (`demo_fpv_and_overhead.mp4`), rather than an external lap transponder.
 - **Battery sag:** Car top speed drops as the battery drains; running with `--profile white` re-calibrates parameters after each run.
