@@ -79,15 +79,20 @@ class BoardMap:
     """120-bin bidirectional board map storing geometric curvature fingerprint and CW/CCW control schedules."""
 
     def __init__(self, name, lap_length_cm=450.0, k_ref=None, k_far_ref=None, omega_cm_ref=None,
-                 k_far_rev=None, fwd=None, rev=None, laps_learned=0, runs_learned=0,
+                 k_far_rev=None, k_ref_rev=None, fwd=None, rev=None, laps_learned=0, runs_learned=0,
                  best_lap_s=None, best_lpm=0.0, history=None):
         self.name = str(name)
         self.lap_length_cm = float(lap_length_cm)
         self.k_ref = np.zeros(MAP_BINS, dtype=np.float64) if k_ref is None else np.asarray(k_ref, dtype=np.float64).copy()
         self.k_far_ref = np.zeros(MAP_BINS, dtype=np.float64) if k_far_ref is None else np.asarray(k_far_ref, dtype=np.float64).copy()
         self.omega_cm_ref = np.zeros(MAP_BINS, dtype=np.float64) if omega_cm_ref is None else np.asarray(omega_cm_ref, dtype=np.float64).copy()
+        lag = self.cam_lead_bins()
+        if k_ref_rev is None:
+            self.k_ref_rev = np.roll(-self.omega_cm_ref[::-1], -lag).copy() if lag > 0 else (-self.k_ref[::-1]).copy()
+        else:
+            self.k_ref_rev = np.asarray(k_ref_rev, dtype=np.float64).copy()
         if k_far_rev is None:
-            self.k_far_rev = _bend_from_k(-self.k_ref[::-1], self.lap_length_cm)
+            self.k_far_rev = _bend_from_k(self.k_ref_rev, self.lap_length_cm)
         else:
             self.k_far_rev = np.asarray(k_far_rev, dtype=np.float64).copy()
         self.fwd = self._norm_sched(fwd)
@@ -97,6 +102,17 @@ class BoardMap:
         self.best_lap_s = None if best_lap_s is None else float(best_lap_s)
         self.best_lpm = float(best_lpm)
         self.history = list(history or [])
+
+    def cam_lead_bins(self):
+        """Estimated camera lookahead offset (bins) where `k_ref` leads car-centered `omega_cm_ref`."""
+        if float(np.dot(self.omega_cm_ref, self.omega_cm_ref)) < 1e-5 or float(np.dot(self.k_ref, self.k_ref)) < 1e-5:
+            return 0
+        best_lag, best_dot = 0, float(np.dot(self.k_ref, self.omega_cm_ref))
+        for lag in range(1, 15):
+            d = float(np.dot(self.k_ref, np.roll(self.omega_cm_ref, -lag)))
+            if d > best_dot:
+                best_dot, best_lag = d, lag
+        return best_lag if best_dot > 0.015 else 0
 
     @staticmethod
     def _norm_sched(s):
@@ -119,7 +135,7 @@ class BoardMap:
     def ref_for(self, direction):
         """Return (k_ref, k_far_ref, omega_cm_ref) aligned with forward motion in `direction` ('fwd' or 'rev')."""
         if direction == "rev":
-            return -self.k_ref[::-1], self.k_far_rev, -self.omega_cm_ref[::-1]
+            return self.k_ref_rev, self.k_far_rev, -self.omega_cm_ref[::-1]
         return self.k_ref, self.k_far_ref, self.omega_cm_ref
 
     def sched_for(self, direction):
@@ -138,6 +154,7 @@ class BoardMap:
             "bins": MAP_BINS,
             "lap_length_cm": round(self.lap_length_cm, 2),
             "k_ref": [round(float(v), 6) for v in self.k_ref],
+            "k_ref_rev": [round(float(v), 6) for v in self.k_ref_rev],
             "k_far_ref": [round(float(v), 4) for v in self.k_far_ref],
             "k_far_rev": [round(float(v), 4) for v in self.k_far_rev],
             "omega_cm_ref": [round(float(v), 6) for v in self.omega_cm_ref],
@@ -187,6 +204,11 @@ class BoardMap:
             k_far_rev = _vec(d["k_far_rev"])
             if k_far_rev is None:
                 return None
+        k_ref_rev = None
+        if "k_ref_rev" in d and d["k_ref_rev"] is not None:
+            k_ref_rev = _vec(d["k_ref_rev"])
+            if k_ref_rev is None:
+                return None
 
         def _sched(s):
             if not isinstance(s, dict):
@@ -214,6 +236,7 @@ class BoardMap:
             k_far_ref=k_far_ref,
             omega_cm_ref=omega_cm_ref,
             k_far_rev=k_far_rev,
+            k_ref_rev=k_ref_rev,
             fwd=fwd,
             rev=rev,
             laps_learned=d.get("laps_learned", 0),
@@ -281,6 +304,9 @@ class TrackMapDriver:
         self._lap_count = 0
         self._s_since_wrap = 0.0
         self._t_since_wrap = 0.0
+        self._unwrapped_bins = 0.0
+        self._lap_yaw_rad = 0.0
+        self._yaw_hist = []
         self._prev_bin = None
         self._last_dir = "fwd"
         self._last_bin = 0
@@ -322,9 +348,11 @@ class TrackMapDriver:
         self._t_since_wrap += dt
         self._t_since_locked += dt
         if abs(omega_dps) > 1e-3:
+            dyaw_rad = math.radians(omega_dps) * dt
             self._cum_yaw_deg += omega_dps * dt
         else:
-            self._cum_yaw_deg += math.degrees(k_near * ds)
+            dyaw_rad = k_near * ds
+            self._cum_yaw_deg += math.degrees(dyaw_rad)
 
         # Cold-start Lap 1 mapping mode
         if self.board_map is None:
@@ -345,7 +373,12 @@ class TrackMapDriver:
 
         # Tracking mode: 2N bidirectional circular histogram filter
         self._s_since_wrap += ds
-        self._update_belief(ds, k_near, bend_far, omega_cm, conf, v_est)
+        self._lap_yaw_rad += dyaw_rad
+        self._yaw_hist.append((ds, dyaw_rad))
+        while len(self._yaw_hist) > 5 and sum(x[0] for x in self._yaw_hist) > 150.0:
+            self._yaw_hist.pop(0)
+        recent_yaw = sum(x[1] for x in self._yaw_hist)
+        self._update_belief(ds, k_near, bend_far, omega_cm, conf, v_est, recent_yaw=recent_yaw)
 
         p_fwd = float(self._bel_fwd.sum())
         direction = "fwd" if p_fwd >= 0.5 else "rev"
@@ -355,20 +388,29 @@ class TrackMapDriver:
         loc_conf = float(bel_act[win_idx].sum())
         alpha = float(np.clip((loc_conf - LOC_MIN_CONF) / (LOC_FULL_CONF - LOC_MIN_CONF), 0.0, 1.0))
 
-        # Check lap wrap, online lap_length_cm adaptation, and online lap-end ILC
+        # Track unwrapped lap progress + closed-loop 350-deg yaw wrap so mid-loop starts & real runs always count laps!
+        L = self.board_map.lap_length_cm
+        net_fwd = float(self.board_map.omega_cm_ref.sum() * (L / MAP_BINS))
+        bin_wrapped = False
         if self._prev_bin is not None and direction == self._last_dir and loc_conf >= 0.50:
+            db = ((i_hat - self._prev_bin + MAP_BINS // 2) % MAP_BINS) - MAP_BINS // 2
+            if -6 <= db <= 20:
+                self._unwrapped_bins += db
             if self._prev_bin > int(0.80 * MAP_BINS) and i_hat < int(0.20 * MAP_BINS):
-                L = self.board_map.lap_length_cm
-                if self._s_since_wrap >= 0.65 * L:
-                    if 0.65 * L <= self._s_since_wrap <= 1.40 * L and loc_conf >= 0.75:
-                        if abs(self._s_since_wrap - L) / L > 0.04:
-                            self.board_map.lap_length_cm = 0.65 * L + 0.35 * self._s_since_wrap
-                            if float(self.board_map.rev["visits"].sum()) < MAP_BINS:
-                                self.board_map.k_far_rev = _bend_from_k(-self.board_map.k_ref[::-1], self.board_map.lap_length_cm)
-                    self._lap_count += 1
-                    self.on_lap_complete(lap_time_s=self._t_since_wrap, source=self.source)
-                    self._s_since_wrap = 0.0
-                    self._t_since_wrap = 0.0
+                bin_wrapped = True
+        yaw_wrapped = abs(net_fwd) >= math.pi and abs(self._lap_yaw_rad) >= math.radians(358.0) and self._s_since_wrap >= 0.72 * L
+        if (self._unwrapped_bins >= MAP_BINS and self._s_since_wrap >= 0.65 * L) or (bin_wrapped and self._s_since_wrap >= 0.65 * L) or yaw_wrapped:
+            if 0.65 * L <= self._s_since_wrap <= 1.40 * L and loc_conf >= 0.70:
+                if abs(self._s_since_wrap - L) / L > 0.04:
+                    self.board_map.lap_length_cm = 0.65 * L + 0.35 * self._s_since_wrap
+                    if float(self.board_map.rev["visits"].sum()) < MAP_BINS:
+                        self.board_map.k_far_rev = _bend_from_k(self.board_map.k_ref_rev, self.board_map.lap_length_cm)
+            self._lap_count += 1
+            self.on_lap_complete(lap_time_s=self._t_since_wrap, source=self.source)
+            self._unwrapped_bins = max(0.0, self._unwrapped_bins - MAP_BINS)
+            self._lap_yaw_rad = 0.0
+            self._s_since_wrap = 0.0
+            self._t_since_wrap = 0.0
 
         self._prev_bin = i_hat
         self._last_dir = direction
@@ -390,10 +432,12 @@ class TrackMapDriver:
             sched = bm.sched_for(direction)
             k_act, _, _ = bm.ref_for(direction)
             v_look = max(v_est, 0.45 * self.top_speed)
-            lead_s = int(round(v_look * (self.delay + 0.06) / bin_cm))
+            lead_s = int(round(v_look * (self.delay + 0.10) / bin_cm))
             j_s = (i_hat + lead_s) % MAP_BINS
-            raw_ff = float(sched["steer_ff"][j_s] + 110.0 * k_act[j_s])
-            steer_ff = float(alpha * np.clip(raw_ff, -15.0, 15.0))
+            k_gain = 180.0 if self.source == "real" else 110.0
+            ff_cap = 18.0 if self.source == "real" else 15.0
+            raw_ff = float(sched["steer_ff"][j_s] + k_gain * k_act[j_s])
+            steer_ff = float(alpha * np.clip(raw_ff, -ff_cap, ff_cap))
 
             # Look ahead to where throttle commands actually take effect (delay + speed-ramp lead)
             # without backward-blocking corner exits
@@ -464,22 +508,26 @@ class TrackMapDriver:
                 s_yaw = 0.0
             else:
                 s_gap = 0.0
-                s_err = max(0.0, (max_err - 0.18) / 0.22)
-                s_sat = max(0.0, (sat_frac - 0.45) / 0.45)
-                s_conf = max(0.0, (0.50 - min_conf) / 0.35)
-                s_yaw = max(0.0, (max_yaw - 1.35 * self.target_yaw) / max(self.target_yaw, 15.0)) if self.target_yaw > 0 else 0.0
+                s_err = max(0.0, (max_err - 0.26) / 0.24)
+                s_sat = max(0.0, (sat_frac - 0.55) / 0.45)
+                s_conf = max(0.0, (0.48 - min_conf) / 0.35)
+                s_yaw = max(0.0, (max_yaw - 1.45 * self.target_yaw) / max(self.target_yaw, 15.0)) if self.target_yaw > 0 else 0.0
             stress = min(1.0, max(s_err, s_sat, s_conf, s_yaw, s_gap))
 
             if stress < 0.30:
-                up_step = 0.07 if sched["visits"][i] <= 4.0 else 0.03
+                if min_gap is None:
+                    up_step = 0.10
+                else:
+                    up_step = 0.07 if sched["visits"][i] <= 4.0 else 0.03
                 delta_p[i] = max(delta_p[i], up_step)
             elif stress >= 0.55:
                 # Apply backoff over physical deceleration distance only (step() already adds transport `delay`)
                 brk_w = max(3, int(round(mean_v * 0.35 / bin_cm)))
+                drop = 0.10 if min_gap is None else 0.09
                 for off in range(brk_w + 1):
                     j = (i - off) % MAP_BINS
                     taper = 0.5 + 0.5 * (1.0 - off / max(1, brk_w))
-                    delta_p[j] = min(delta_p[j], -0.09 * taper)
+                    delta_p[j] = min(delta_p[j], -drop * taper)
 
             # Gentle, heavily damped causal steering feedforward ILC with deadband (never winds up against Motion.correct)
             lead_i = int(round(mean_v * self.delay / bin_cm))
@@ -488,7 +536,7 @@ class TrackMapDriver:
             new_ff[act] = float(np.clip(0.85 * new_ff[act] + 9.0 * np.clip(err_adj, -0.35, 0.35), -12.0, 12.0))
             sched["visits"][i] += 1.0
 
-            # Slow geometry EMA on clean frames (faster initial lock for rev's k_far_rev)
+            # Slow geometry EMA on clean frames (faster initial lock for rev's measured k_ref_rev & k_far_rev)
             mean_conf = float(np.mean(confs))
             if mean_conf >= 0.75:
                 beta = 0.12
@@ -501,17 +549,17 @@ class TrackMapDriver:
                     bm.omega_cm_ref[i] = (1.0 - beta) * bm.omega_cm_ref[i] + beta * mo
                 else:
                     ci = MAP_BINS - 1 - i
-                    beta_far = 0.65 if sched["visits"][i] <= 2.0 else beta
-                    bm.k_ref[ci] = (1.0 - beta) * bm.k_ref[ci] + beta * (-mk)
-                    bm.k_far_rev[i] = (1.0 - beta_far) * bm.k_far_rev[i] + beta_far * mb
+                    beta_rev = 0.60 if sched["visits"][i] <= 2.0 else beta
+                    bm.k_ref_rev[i] = (1.0 - beta_rev) * bm.k_ref_rev[i] + beta_rev * mk
+                    bm.k_far_rev[i] = (1.0 - beta_rev) * bm.k_far_rev[i] + beta_rev * mb
                     bm.omega_cm_ref[ci] = (1.0 - beta) * bm.omega_cm_ref[ci] + beta * (-mo)
 
-        sched["pace"] = np.clip(sched["pace"] + _circular_smooth(delta_p, (0.2, 0.6, 0.2)), 0.0, 1.0)
+        sched["pace"] = np.clip(sched["pace"] + _circular_smooth(delta_p, (0.1, 0.2, 0.4, 0.2, 0.1)), 0.0, 1.0)
         sched["steer_ff"] = np.clip(_circular_smooth(new_ff, (0.2, 0.6, 0.2)), -12.0, 12.0)
         bm.laps_learned += 1
 
         lpm = (60.0 / lap_time_s) if (lap_time_s is not None and lap_time_s > 2.0) else 0.0
-        if lap_time_s is not None and lap_time_s > 2.0 and visited_bins >= int(0.60 * MAP_BINS):
+        if lap_time_s is not None and lap_time_s > 2.0 and visited_bins >= int(0.30 * MAP_BINS):
             if bm.best_lap_s is None or lap_time_s < bm.best_lap_s:
                 bm.best_lap_s = float(lap_time_s)
                 bm.best_lpm = float(lpm)
@@ -650,7 +698,7 @@ class TrackMapDriver:
         self._t_since_wrap = 0.0
         self._cold_samples.clear()
 
-    def _update_belief(self, ds, k_near, bend_far, omega_cm, conf, v_est):
+    def _update_belief(self, ds, k_near, bend_far, omega_cm, conf, v_est, recent_yaw=0.0):
         bm = self.board_map
         bin_cm = max(1.0, bm.lap_length_cm / MAP_BINS)
         d_bins = ds / bin_cm
@@ -666,29 +714,46 @@ class TrackMapDriver:
         log_r = np.zeros(MAP_BINS, dtype=np.float64)
         kf, bf, of = bm.ref_for("fwd")
         kr, br, or_ = bm.ref_for("rev")
+        has_om = float(np.dot(bm.omega_cm_ref, bm.omega_cm_ref)) > 1e-5 and v_est >= 4.0
+        rev_cal = float(bm.rev["visits"].sum()) >= MAP_BINS or bm.cam_lead_bins() == 0
         used = False
         if conf >= 0.45:
-            dk_f = np.minimum(((k_near - kf) / 0.030) ** 2, 9.0)
-            dk_r = np.minimum(((k_near - kr) / 0.030) ** 2, 9.0)
-            db_f = np.minimum(((bend_far - bf) / 0.38) ** 2, 9.0)
-            db_r = np.minimum(((bend_far - br) / 0.38) ** 2, 9.0)
-            log_f -= 0.22 * (dk_f + 0.8 * db_f)
-            log_r -= 0.22 * (dk_r + 0.8 * db_r)
+            dk_f = np.minimum(((k_near - kf) / 0.032) ** 2, 9.0)
+            dk_r = np.minimum(((k_near - kr) / 0.032) ** 2, 9.0)
+            wk = 0.16 if has_om else 0.24
+            log_f -= wk * dk_f
+            log_r -= wk * dk_r
+            if rev_cal or not has_om:
+                db_f = np.minimum(((bend_far - bf) / 0.40) ** 2, 9.0)
+                db_r = np.minimum(((bend_far - br) / 0.40) ** 2, 9.0)
+                log_f -= 0.14 * db_f
+                log_r -= 0.14 * db_r
             used = True
-        if v_est >= 4.0:
-            do_f = np.minimum(((omega_cm - of) / 0.032) ** 2, 9.0)
-            do_r = np.minimum(((omega_cm - or_) / 0.032) ** 2, 9.0)
-            log_f -= 0.18 * do_f
-            log_r -= 0.18 * do_r
+        if has_om:
+            do_f = np.minimum(((omega_cm - of) / 0.030) ** 2, 9.0)
+            do_r = np.minimum(((omega_cm - or_) / 0.030) ** 2, 9.0)
+            log_f -= 0.30 * do_f
+            log_r -= 0.30 * do_r
+            net_fwd = float(bm.omega_cm_ref.sum() * bin_cm)
+            if abs(net_fwd) >= math.pi and abs(recent_yaw) >= 1.1:
+                if recent_yaw * net_fwd > 0:
+                    log_r -= 0.45
+                else:
+                    log_f -= 0.45
             used = True
 
+        contradicted = False
         if used:
             m = max(float(log_f.max()), float(log_r.max()))
+            if self._last_loc_conf >= 0.60:
+                peak_ll = float(log_f[self._last_bin]) if self._last_dir == "fwd" else float(log_r[self._last_bin])
+                contradicted = (peak_ll < m - 1.2)
             self._bel_fwd *= np.exp(log_f - m)
             self._bel_rev *= np.exp(log_r - m)
 
-        # Uniform escape floor enables kidnapped-car recovery while preserving sharp lock
-        floor = 0.004 / (2.0 * MAP_BINS)
+        # Adaptive escape floor: tiny when tracking cleanly, boosted on contradiction for fast kidnapped-car recovery
+        floor_scale = 0.015 if contradicted else 0.0012
+        floor = floor_scale / (2.0 * MAP_BINS)
         self._bel_fwd = self._bel_fwd + floor
         self._bel_rev = self._bel_rev + floor
         tot = float(self._bel_fwd.sum() + self._bel_rev.sum())

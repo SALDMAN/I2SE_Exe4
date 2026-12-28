@@ -131,7 +131,7 @@ def build(a):
     print("recording: OFF (--no-record)" if rec is None else f"recording to {a.out}/{name}_*.mp4 and .csv")
     if a.max_skip > 1:
         print(f"adaptive frame saving: ON (up to 1-in-{a.max_skip} frames on straights, 100% rate in sharp turns)")
-    r_turn = max(8.0, float(a.turn_circle or 44.0) / 2.0)
+    r_turn = min(20.0, max(10.0, float(a.turn_circle or 36.0) / 2.0))
     gov = (SpeedGovernor(target_yaw_dps=a.target_yaw, delay=a.delay, target_speed_cms=a.target_speed, turn_radius=r_turn)
            if (a.target_yaw > 0 or a.target_speed > 0) else None)
     tmap = None

@@ -1,0 +1,223 @@
+{
+  "track": "board2",
+  "colors": "white",
+  "min_power": 14,
+  "power": 22,
+  "steer_power": 88,
+  "left_steer_power": 75,
+  "trim": 2.5,
+  "steer_expo": 0.3,
+  "turn_boost": 0.45,
+  "delay": 0.68,
+  "top_speed": 26.0,
+  "turn_circle": 68.0,
+  "max_speed": 100.0,
+  "min_speed": 65.0,
+  "target_yaw": 78.0,
+  "target_speed": 24.0,
+  "physics": {
+    "delay": 0.72,
+    "top_speed": 14.0,
+    "left_steer_deg": 30.0,
+    "right_steer_deg": 34.0,
+    "trim_bias": 50.1,
+    "steer_expo": 0.3
+  },
+  "sim_result": {
+    "track": "board2",
+    "colors": "white",
+    "laps_per_min": 1.79,
+    "min_edge_gap_cm": 3.32,
+    "off_track": false
+  },
+  "runs": 19,
+  "history": [
+    {
+      "duration_s": 12.87,
+      "real_fps": 14.85,
+      "delay_s": 0.9,
+      "corr": 0.524,
+      "left_yaw": -47.6,
+      "center_yaw": -1.7,
+      "right_yaw": 0.5,
+      "yaw_ratio": 0.084,
+      "est_laps": 0.16
+    },
+    {
+      "duration_s": 59.96,
+      "real_fps": 24.85,
+      "delay_s": 0.64,
+      "corr": 0.915,
+      "left_yaw": -35.1,
+      "center_yaw": 0.2,
+      "right_yaw": 46.8,
+      "yaw_ratio": 0.816,
+      "est_laps": 2.41
+    },
+    {
+      "duration_s": 59.99,
+      "real_fps": 24.49,
+      "delay_s": 0.64,
+      "corr": 0.905,
+      "left_yaw": -35.1,
+      "center_yaw": 0.8,
+      "right_yaw": 44.3,
+      "yaw_ratio": 0.794,
+      "est_laps": 2.27
+    },
+    {
+      "duration_s": 2.77,
+      "real_fps": 24.89,
+      "delay_s": 0.68,
+      "corr": 0.681,
+      "left_yaw": null,
+      "center_yaw": 2.6,
+      "right_yaw": 24.6,
+      "yaw_ratio": 0.934,
+      "est_laps": 0.1
+    },
+    {
+      "duration_s": 59.92,
+      "real_fps": 20.54,
+      "delay_s": 0.68,
+      "corr": 0.853,
+      "left_yaw": -36.8,
+      "center_yaw": 0.6,
+      "right_yaw": 38.7,
+      "yaw_ratio": 0.788,
+      "est_laps": 1.95
+    },
+    {
+      "duration_s": 59.97,
+      "real_fps": 24.2,
+      "delay_s": 0.64,
+      "corr": 0.906,
+      "left_yaw": -26.6,
+      "center_yaw": -0.6,
+      "right_yaw": 37.0,
+      "yaw_ratio": 0.802,
+      "est_laps": 1.64
+    },
+    {
+      "duration_s": 9.28,
+      "real_fps": 24.46,
+      "delay_s": 0.56,
+      "corr": 0.849,
+      "left_yaw": null,
+      "center_yaw": -2.0,
+      "right_yaw": 52.7,
+      "yaw_ratio": 1.038,
+      "est_laps": 0.45
+    },
+    {
+      "duration_s": 5.89,
+      "real_fps": 21.05,
+      "delay_s": 0.28,
+      "corr": 0.0,
+      "left_yaw": null,
+      "center_yaw": 6.5,
+      "right_yaw": 56.7,
+      "yaw_ratio": 0.816,
+      "est_laps": 0.01
+    },
+    {
+      "duration_s": 18.11,
+      "real_fps": 25.01,
+      "delay_s": 0.68,
+      "corr": 0.879,
+      "left_yaw": -48.5,
+      "center_yaw": 1.9,
+      "right_yaw": 60.3,
+      "yaw_ratio": 0.902,
+      "est_laps": 0.51
+    },
+    {
+      "duration_s": 45.7,
+      "real_fps": 25.01,
+      "delay_s": 0.68,
+      "corr": 0.904,
+      "left_yaw": -42.6,
+      "center_yaw": 0.6,
+      "right_yaw": 52.2,
+      "yaw_ratio": 0.816,
+      "est_laps": 1.79
+    },
+    {
+      "duration_s": 32.88,
+      "real_fps": 24.97,
+      "delay_s": 0.68,
+      "corr": 0.638,
+      "left_yaw": -36.1,
+      "center_yaw": 1.2,
+      "right_yaw": 47.8,
+      "yaw_ratio": 0.854,
+      "est_laps": 1.48
+    },
+    {
+      "duration_s": 54.41,
+      "real_fps": 24.17,
+      "delay_s": 0.76,
+      "corr": 0.832,
+      "left_yaw": -30.3,
+      "center_yaw": 0.3,
+      "right_yaw": 47.1,
+      "yaw_ratio": 0.811,
+      "est_laps": 1.75
+    },
+    {
+      "duration_s": 59.97,
+      "real_fps": 24.96,
+      "delay_s": 0.72,
+      "corr": 0.865,
+      "left_yaw": -25.6,
+      "center_yaw": -0.3,
+      "right_yaw": 46.2,
+      "yaw_ratio": 0.823,
+      "est_laps": 2.25
+    },
+    {
+      "duration_s": 59.94,
+      "real_fps": 25.01,
+      "delay_s": 0.72,
+      "corr": 0.87,
+      "left_yaw": -24.7,
+      "center_yaw": 0.4,
+      "right_yaw": 32.8,
+      "yaw_ratio": 0.803,
+      "est_laps": 1.99
+    },
+    {
+      "duration_s": 2.15,
+      "real_fps": 20.0,
+      "delay_s": 0.52,
+      "corr": 0.266,
+      "left_yaw": null,
+      "center_yaw": -0.6,
+      "right_yaw": -0.0,
+      "yaw_ratio": null,
+      "est_laps": 0.0
+    },
+    {
+      "duration_s": 59.97,
+      "real_fps": 24.88,
+      "delay_s": 0.72,
+      "corr": 0.855,
+      "left_yaw": -21.9,
+      "center_yaw": -0.4,
+      "right_yaw": 21.3,
+      "yaw_ratio": 0.801,
+      "est_laps": 1.93
+    },
+    {
+      "duration_s": 59.99,
+      "real_fps": 25.0,
+      "delay_s": 0.72,
+      "corr": 0.852,
+      "left_yaw": -18.6,
+      "center_yaw": -0.5,
+      "right_yaw": 22.1,
+      "yaw_ratio": 0.821,
+      "est_laps": 1.94
+    }
+  ]
+}

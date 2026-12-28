@@ -210,7 +210,7 @@ def bootstrap_map_from_run(
     if not cap.isOpened():
         raise FileNotFoundError(f"Cannot open video {vid_path}")
 
-    r_turn = max(8.0, float(turn_circle) / 2.0)
+    r_turn = min(20.0, max(10.0, float(turn_circle) / 2.0))
     ms = math.degrees(math.atan(2.0 * Sim.WHEELBASE / max(10.0, float(turn_circle))))
     det = LaneDetector(target)
     gov = SpeedGovernor(target_yaw_dps=target_yaw, delay=delay, target_speed_cms=target_speed, turn_radius=r_turn)
@@ -243,7 +243,7 @@ def bootstrap_map_from_run(
             omega_dps = 0.0
         else:
             v_vis = max(gov.speed_cms, abs(math.radians(gov.omega_dps)) * r_turn)
-            v_est = (0.65 * v_vis + 0.35 * motion.v) if (v_vis > 1.0 and speed > 10.0) else (v_vis if v_vis > 1.0 else (motion.v if speed > 10.0 else 0.0))
+            v_est = v_vis if v_vis > 1.0 else (motion.v if speed > 10.0 else 0.0)
             omega_dps = gov.omega_dps
         fit_k = float(det.fit[2]) if det.fit is not None else None
         t0 = time.perf_counter()

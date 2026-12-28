@@ -204,3 +204,20 @@ def test_learn_from_run_with_track_map_skips_reactive_sim_tune_and_double_crash_
     assert prof["sim_result"] is None
     assert prof["max_speed"] == 95.0
     assert not any("sim(" in n for n in notes)
+
+
+def test_update_profile_with_track_map_preserves_fast_race_power_and_top_speed():
+    prof = dict(
+        DEFAULT_PROFILE, min_power=14, power=22, top_speed=26.0,
+        target_yaw=78.0, target_speed=24.0, max_speed=100.0, min_speed=65.0, delay=0.68,
+    )
+    fast_run = dict(
+        duration_s=35.0, real_fps=25.0, delay_s=0.68, corr=0.88,
+        left_yaw=-55.0, n_left=40, center_yaw=0.2, n_center=40, right_yaw=62.0, n_right=40,
+        yaw_ratio=0.80, n_turn=80, est_laps=1.8,
+    )
+    updated, notes = update_profile(prof, fast_run, skip_crash_cut=True, has_track_map=True)
+    # 62 deg/s is normal fast cornering when target_yaw=78 -> must NOT downgrade power!
+    assert updated["power"] == 22
+    # Must NOT crush top_speed below target_speed (which breaks Motion.correct() turn lead!)
+    assert updated["top_speed"] >= 24.0

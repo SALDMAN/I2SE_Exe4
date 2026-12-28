@@ -251,7 +251,7 @@ def fit_physics(profile, stats):
     )
 
 
-def update_profile(profile, stats, active=None, skip_crash_cut=False):
+def update_profile(profile, stats, active=None, skip_crash_cut=False, has_track_map=False):
     """Apply damped, bounded calibration updates from `stats` to `profile`. Returns (updated_profile, notes)."""
     out = dict(profile)
     out["history"] = list(profile.get("history", []))
@@ -267,7 +267,12 @@ def update_profile(profile, stats, active=None, skip_crash_cut=False):
     ly, ry = stats.get("left_yaw"), stats.get("right_yaw")
     peak_yaw = max(abs(ly or 0.0), abs(ry or 0.0))
     yr = stats.get("yaw_ratio")
-    overspeed = (peak_yaw >= 65.0) or (peak_yaw >= 52.0 and dur < 45.0) or (yr is not None and yr >= 1.65 and peak_yaw >= 45.0)
+    ty = float(out.get("target_yaw", 36.0) or 36.0)
+    if has_track_map:
+        yaw_cut = max(85.0, 1.55 * ty)
+        overspeed = (peak_yaw >= yaw_cut) or (yr is not None and yr >= 1.85 and peak_yaw >= 0.9 * yaw_cut)
+    else:
+        overspeed = (peak_yaw >= 65.0) or (peak_yaw >= 52.0 and dur < 45.0) or (yr is not None and yr >= 1.65 and peak_yaw >= 45.0)
     # Require >=8s & r>=0.55 for normal calibration (prevents 5s noisy crashes from corrupting delay);
     # still accept 3..8s runs with strong correlation for overspeed protection.
     usable = (not wifi_lag) and ((dur >= 8.0 and corr >= 0.55) or (dur >= 3.0 and corr >= 0.70 and overspeed))
@@ -349,7 +354,8 @@ def update_profile(profile, stats, active=None, skip_crash_cut=False):
                 old_ts = float(out["top_speed"])
                 tgt_ts = old_ts * float(np.clip(yr, 0.55, 1.65))
                 step = float(np.clip(0.5 * (tgt_ts - old_ts), -0.25 * old_ts, 0.25 * old_ts))
-                new_ts = round(float(np.clip(old_ts + step, 14.0, 65.0)), 1)
+                min_ts = max(14.0, float(out.get("target_speed", 0.0) or 0.0)) if has_track_map else 14.0
+                new_ts = round(float(np.clip(old_ts + step, min_ts, 65.0)), 1)
                 if abs(new_ts - old_ts) >= 0.5:
                     out["top_speed"] = new_ts
                     notes.append(f"top_speed {old_ts:.1f}->{new_ts:.1f}cm/s")
@@ -476,7 +482,9 @@ def learn_from_run(name, csv_path, video_path, active=None, profiles_dir=PROFILE
                 eff[k] = active[k]
     stats = measure_run(csv_path, video_path, top_speed=float(eff["top_speed"]),
                         turn_circle=float(eff["turn_circle"]), real_duration=real_duration)
-    updated, notes = update_profile(prof, stats, active=active, skip_crash_cut=bool(map_localized_crash))
+    updated, notes = update_profile(
+        prof, stats, active=active, skip_crash_cut=bool(map_localized_crash), has_track_map=bool(has_track_map),
+    )
     skipped = any(n.startswith("skipped") for n in notes)
     if sim_tune and not has_track_map and not skipped and updated.get("physics") is not None:
         peak_y = max(abs(stats.get("left_yaw") or 0.0), abs(stats.get("right_yaw") or 0.0))

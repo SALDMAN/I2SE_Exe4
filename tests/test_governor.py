@@ -149,3 +149,16 @@ def test_governor_uses_configured_turn_radius_for_corner_arc_speed():
     off_real = gov_real.update_from_motion(45.0, 6.0, 1.0, 0.04)
     assert off_big < -0.05
     assert off_real == 0.0
+
+
+def test_governor_pace_hint_delivers_wide_straight_to_corner_throttle_swing():
+    gov = SpeedGovernor(target_yaw_dps=40.0, delay=0.65, target_speed_cms=18.0, turn_radius=14.0)
+    for i in range(40):
+        t = i * 0.04
+        gov.record_command(50.0, 80.0, t)
+        gov.update_from_motion(0.0, 18.0, t, 0.04)
+    off_brk = gov.update_from_motion(0.0, 18.0, 1.64, 0.04, pace_hint=0.0, pace_alpha=1.0)
+    off_boost = gov.update_from_motion(0.0, 18.0, 1.68, 0.04, pace_hint=1.0, pace_alpha=1.0)
+    assert off_brk <= -0.90
+    assert off_boost >= 0.75
+    assert (off_boost - off_brk) >= 1.65

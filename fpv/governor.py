@@ -157,9 +157,9 @@ class SpeedGovernor:
         if pace_hint is not None and pace_alpha > 0.0 and cruise_mode:
             p = float(np.clip(pace_hint, 0.0, 1.0))
             a = float(np.clip(pace_alpha, 0.0, 1.0))
-            v_tgt = self.target_speed_cms * (1.0 + a * (-0.25 + 0.60 * p))
-            y_base = self.target_yaw_dps * (1.0 + a * (-0.15 + 0.40 * p))
-            ff_raw = a * float(np.clip((p - 0.5) * 1.1, -0.60, 0.40))
+            v_tgt = self.target_speed_cms * (1.0 + a * (-0.32 + 0.97 * p))
+            y_base = self.target_yaw_dps * (1.0 + a * (-0.20 + 0.50 * p))
+            ff_raw = a * float(np.clip((p - 0.5) * 2.4, -1.20, 0.90))
 
         # Lag-damped proportional response + emergency stiction-breakaway anti-windup
         yaw_ratio = (meas / y_base) if y_base > 0 else 0.0
@@ -230,7 +230,7 @@ class SpeedGovernor:
     def effective_offset(self):
         total = self.step_offset + self._extra_cut + self._ff_step
         if self.target_speed_cms > 0:
-            hi_cap = 0.95 if self._ff_step > 0.0 else 0.55
+            hi_cap = 1.40 if self._ff_step > 0.0 else 0.55
             lo, hi = max(self.min_offset, -2.6), min(self.max_offset, hi_cap)
             return max(lo, min(hi, total))
         return max(self.min_offset, min(self.max_offset, total))

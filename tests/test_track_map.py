@@ -369,3 +369,47 @@ def test_trainer_bootstrap_cli_honors_reset_map_flag(monkeypatch, tmp_path):
     monkeypatch.setattr("sys.argv", ["trainer", "--profile", "white", "--profiles-dir", str(tmp_path), "--bootstrap-run", "out/fake"])
     trainer.main()
     assert called["reset_map"] is False
+
+
+def test_phase_offset_camera_map_locks_reverse_direction_and_counts_unwrapped_laps():
+    from fpv.track_map import TrackMapDriver
+
+    length_cm, _, sample = _synthetic_loop(360.0)
+    cam_lead_cm = 24.0   # camera sees curvature 24 cm (~8 bins) ahead of car yaw rate!
+    dt, v = 0.04, 18.0
+
+    # Build canonical map going FWD (+1) with 24 cm camera lookahead offset
+    builder = TrackMapDriver(board_map=None, name="camlead", delay=0.65)
+    s_pos = 0.0
+    for _ in range(int(1.45 * length_cm / (v * dt))):
+        k_cam, res_cam = sample(s_pos + cam_lead_cm, direction=1)
+        k_car, _ = sample(s_pos, direction=1)
+        out = builder.step(res_cam, dt, v_est=v, omega_dps=math.degrees(k_car * v), fit_k=k_cam)
+        if out["learning_mode"] == "tracking":
+            break
+        s_pos += v * dt
+    bm = builder.board_map
+    assert bm is not None
+    # Start rev pace low (0.50) so we can verify real within-run speedup across L1 -> L2!
+    bm.rev["pace"][:] = 0.50
+
+    # Now drive 2.3 laps in REVERSE (-1) from mid-loop (s=210 cm), still seeing 24 cm AHEAD in travel direction!
+    drv = TrackMapDriver(board_map=bm, name="camlead", delay=0.65, source="real")
+    s_pos = 210.0
+    rev_hits = 0
+    post_confs = []
+    for step_i in range(int(2.35 * length_cm / (v * dt))):
+        k_cam, res_cam = sample(s_pos - cam_lead_cm, direction=-1)
+        k_car, _ = sample(s_pos, direction=-1)
+        out = drv.step(res_cam, dt, v_est=v, omega_dps=math.degrees(k_car * v), wheel=55.0, speed=80.0, fit_k=k_cam)
+        if step_i > 120:
+            post_confs.append(out["loc_conf"])
+            if out["direction"] == "rev":
+                rev_hits += 1
+        s_pos = (s_pos - v * dt) % length_cm
+
+    assert rev_hits / max(1, len(post_confs)) >= 0.90
+    assert float(np.mean(post_confs)) >= 0.70
+    assert float(np.max(post_confs)) >= 0.85
+    assert out["lap"] >= 2
+    assert float(np.max(bm.rev["pace"])) >= 0.65

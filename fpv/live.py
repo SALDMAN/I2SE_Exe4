@@ -119,7 +119,7 @@ class DriveLoop:
         self._in_lane_lost = False
         self._abort_crashed = False
         self._had_localized_crash = False
-        self._turn_radius = max(8.0, float(track_map.turn_circle) / 2.0) if track_map is not None else 14.0
+        self._turn_radius = min(20.0, max(10.0, float(track_map.turn_circle) / 2.0)) if track_map is not None else 14.0
         self._lock = threading.RLock()
 
     @property
@@ -198,10 +198,7 @@ class DriveLoop:
                     omega_dps = 0.0
                 elif self.governor is not None and self.governor.target_speed_cms > 0:
                     v_vis = max(self.governor.speed_cms, abs(math.radians(self.governor.omega_dps)) * self._turn_radius)
-                    if v_vis > 1.0 and self.speed > 10.0:
-                        v_est = 0.65 * v_vis + 0.35 * self.motion.v
-                    else:
-                        v_est = v_vis if v_vis > 1.0 else self.motion.v
+                    v_est = v_vis if v_vis > 1.0 else self.motion.v
                     omega_dps = self.governor.omega_dps
                 else:
                     v_est = self.motion.v
