@@ -126,6 +126,9 @@ def build(a):
             raise SystemExit(f"{a.url} opened but sends no picture.")
     h, w = camera.frame.shape[:2]
     name = time.strftime("car_%Y%m%d_%H%M%S")
+    if not camera.is_file:
+        nt = camera.cap.get(getattr(cv2, "CAP_PROP_N_THREADS", -1)) if hasattr(camera.cap, "get") else -1
+        print(f"camera: low-latency RTSP (threads={int(nt) if nt > 0 else '?'}, nobuffer+stale-drain)")
     print("LIVE: sending to the car" if a.go else "DRY RUN: nothing is sent (use --go)")
     rec = None if a.no_record else Recorder(a.out, name, camera.fps, (w, h))
     print("recording: OFF (--no-record)" if rec is None else f"recording to {a.out}/{name}_*.mp4 and .csv")
@@ -210,8 +213,10 @@ def main():
         cv2.destroyAllWindows()
         print("stopped")
         if loop.frames_total > 0:
+            dr = getattr(loop.camera, "frames_drained", 0)
+            dr_txt = f", {dr} stale-drained" if dr else ""
             print(f"frames: {loop.frames_total} total, {loop.frames_processed} processed, "
-                  f"{loop.frames_saved} saved ({loop.saved_pct:.1f}%)")
+                  f"{loop.frames_saved} saved ({loop.saved_pct:.1f}%){dr_txt}")
     finalize_run_learning(a, loop, csv_path, orig_path)
 
 

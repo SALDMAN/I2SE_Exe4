@@ -486,3 +486,70 @@ def test_go_and_run_sim_profile_do_not_overwrite_map_without_save_flag(tmp_path)
     assert ap.parse_args(["--profile", "realwhite"]).save_map is False
     assert ap.parse_args(["--profile", "realwhite", "--save-map"]).save_map is True
     assert load_map("realwhite", str(tmp_path)).lap_length_cm == pytest.approx(366.2)
+
+
+def test_open_capture_uses_single_thread_and_low_delay_ffmpeg_options_for_rtsp(monkeypatch):
+    import os
+    from fpv.live import _open_capture
+
+    calls = []
+
+    class FakeCap:
+        def __init__(self, ok=True):
+            self._ok = ok
+        def isOpened(self):
+            return self._ok
+        def set(self, *_):
+            return True
+        def release(self):
+            pass
+
+    def fake_vc(*args):
+        calls.append((args, os.environ.get("OPENCV_FFMPEG_CAPTURE_OPTIONS", "")))
+        # Fail first probe to verify fallback still keeps nobuffer+low_delay+single thread
+        return FakeCap(ok=len(calls) >= 2)
+
+    monkeypatch.setattr(cv2, "VideoCapture", fake_vc)
+    cap = _open_capture("rtsp://172.16.11.1/live/ch00_1")
+    assert cap.isOpened()
+    assert len(calls) == 2
+    first_args, first_opts = calls[0]
+    assert first_args[1] == cv2.CAP_FFMPEG
+    assert first_args[2] == [cv2.CAP_PROP_N_THREADS, 1]
+    for tok in ("fflags;nobuffer", "flags;low_delay", "max_delay;0", "reorder_queue_size;0"):
+        assert tok in first_opts
+
+
+def test_latest_frame_drains_stale_buffered_packets_on_live_stream():
+    class BurstyLiveCap:
+        def __init__(self):
+            self.n = 0
+            self.released = False
+        def isOpened(self):
+            return True
+        def get(self, _):
+            return 25.0
+        def set(self, *_):
+            return True
+        def grab(self):
+            self.n += 1
+            if self.n >= 4:
+                time.sleep(0.015)   # simulates real network wait for live frame #4
+            return True
+        def retrieve(self):
+            fr = np.full((64, 64, 3), min(255, self.n), np.uint8)
+            return True, fr
+        def release(self):
+            self.released = True
+
+    cap = BurstyLiveCap()
+    cam = LatestFrame(cap, is_live_stream=True)
+    try:
+        t0 = time.monotonic()
+        while cam.frame is None and time.monotonic() - t0 < 1.0:
+            time.sleep(0.005)
+        assert cam.frame is not None
+        assert cam.frames_drained >= 2
+        assert int(cam.frame[0, 0, 0]) >= 4
+    finally:
+        cam.close()

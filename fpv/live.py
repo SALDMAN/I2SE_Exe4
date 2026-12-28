@@ -7,6 +7,7 @@ keep command latency minimal. Sharp turns, far-horizon bends, and low confidence
 full frame rate immediately.
 """
 import math
+import os
 import threading
 import time
 import cv2
@@ -18,6 +19,36 @@ LANE_LOST_S = 1.0      # road not seen for this long -> stop
 MIN_CONFIDENCE = 0.34  # single-line tracking in tight hairpins sits at ~0.37-0.39; lost frames drop to 0.0
 TICK_S = 0.05          # the car expects a command about 20 times a second
 
+_RTSP_LOW_LATENCY_OPTS = (
+    "fflags;nobuffer|flags;low_delay|max_delay;0|reorder_queue_size;0|probesize;32768|analyzeduration;200000",
+    "fflags;nobuffer|flags;low_delay|max_delay;0|reorder_queue_size;0",
+)
+
+
+def _open_capture(source):
+    """Open a video/RTSP source with 1-thread low-delay FFmpeg decoding (avoids 16-frame CPU thread buffering)."""
+    n_threads_prop = getattr(cv2, "CAP_PROP_N_THREADS", None)
+    ff_params = [n_threads_prop, 1] if n_threads_prop is not None else []
+    is_stream = "://" in source
+    if is_stream:
+        for opts in _RTSP_LOW_LATENCY_OPTS:
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = opts
+            cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG, ff_params) if ff_params else cv2.VideoCapture(source, cv2.CAP_FFMPEG)
+            if cap.isOpened():
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                return cap
+            cap.release()
+    elif ff_params:
+        cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG, ff_params)
+        if cap.isOpened():
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            return cap
+        cap.release()
+    cap = cv2.VideoCapture(source)
+    if cap.isOpened():
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    return cap
+
 
 class LatestFrame:
     """Reads a stream in its own thread and keeps only the newest frame.
@@ -28,19 +59,19 @@ class LatestFrame:
     `cap.grab()` without decoding pixels — saving energy while keeping the stream buffer empty.
     """
 
-    def __init__(self, source):
-        self.is_file = isinstance(source, str) and "://" not in source
-        self._can_grab = isinstance(source, str)
+    def __init__(self, source, is_live_stream=None):
+        self.is_file = (isinstance(source, str) and "://" not in source) if is_live_stream is None else (not bool(is_live_stream))
+        self._can_grab = isinstance(source, str) or bool(is_live_stream and hasattr(source, "grab") and hasattr(source, "retrieve"))
         self.cap = source
         if isinstance(source, str):
-            self.cap = cv2.VideoCapture(source)
+            self.cap = _open_capture(source)
             if not self.cap.isOpened():
                 raise SystemExit(f"Cannot open the camera {source}. Is this computer on the car's Wi-Fi?")
-            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         fps = self.cap.get(cv2.CAP_PROP_FPS)
         self.fps = fps if 5 <= fps <= 60 else 25.0
         self.frame, self.time, self._grab_time, self.ended = None, float("-inf"), float("-inf"), False
         self.seq = 0
+        self.frames_drained = 0
         self._skip_decode = 0
         self._new, self._open = threading.Event(), True
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -53,7 +84,20 @@ class LatestFrame:
     def _run(self):
         while self._open:
             if self._can_grab:
+                t_g0 = time.monotonic()
                 ok = self.cap.grab()
+                dt_g = time.monotonic() - t_g0
+                if ok and not self.is_file:
+                    # Flush any stale packets already sitting in kernel/FFmpeg buffers (<6 ms grab = already buffered)
+                    drained = 0
+                    while dt_g < 0.006 and drained < 4 and self._open:
+                        t_g0 = time.monotonic()
+                        ok_next = self.cap.grab()
+                        dt_g = time.monotonic() - t_g0
+                        if not ok_next:
+                            break
+                        drained += 1
+                        self.frames_drained += 1
                 if ok and self._skip_decode > 0 and self.frame is not None:
                     self._skip_decode -= 1
                     self._grab_time = time.monotonic()
@@ -69,7 +113,7 @@ class LatestFrame:
             if ok:
                 if frame.shape[1] > W:      # large pictures only cost time
                     frame = cv2.resize(frame, (W, round(frame.shape[0] * W / frame.shape[1])),
-                                       interpolation=cv2.INTER_AREA)
+                                       interpolation=cv2.INTER_LINEAR)
                 now = time.monotonic()
                 self.frame, self.time, self._grab_time = frame, now, now
                 self.seq += 1
