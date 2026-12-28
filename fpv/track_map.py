@@ -213,13 +213,15 @@ class TrackMapDriver:
     """Online cold-start mapper, 2N bidirectional histogram localizer, feedforward generator, and ILC learner."""
 
     def __init__(self, board_map=None, name="board", delay=0.68, top_speed=22.0, turn_circle=28.0,
-                 min_lap_cm=260.0):
+                 min_lap_cm=260.0, target_yaw=36.0, source="sim"):
         self.board_map = board_map
         self.name = board_map.name if board_map is not None else str(name)
         self.delay = float(delay)
         self.top_speed = float(top_speed)
         self.turn_circle = float(turn_circle)
         self.min_lap_cm = float(min_lap_cm)
+        self.target_yaw = float(target_yaw)
+        self.source = str(source)
         self.reset_episode()
 
     def reset_episode(self):
@@ -309,7 +311,7 @@ class TrackMapDriver:
         loc_conf = float(bel_act[win_idx].sum())
         alpha = float(np.clip((loc_conf - LOC_MIN_CONF) / (LOC_FULL_CONF - LOC_MIN_CONF), 0.0, 1.0))
 
-        # Check lap wrap & online lap_length_cm adaptation
+        # Check lap wrap, online lap_length_cm adaptation, and online lap-end ILC
         if self._prev_bin is not None and direction == self._last_dir and loc_conf >= LOC_MIN_CONF:
             if self._prev_bin > int(0.80 * MAP_BINS) and i_hat < int(0.20 * MAP_BINS):
                 L = self.board_map.lap_length_cm
@@ -319,6 +321,7 @@ class TrackMapDriver:
                             self.board_map.lap_length_cm = 0.65 * L + 0.35 * self._s_since_wrap
                             self.board_map.k_far_rev = _bend_from_k(-self.board_map.k_ref[::-1], self.board_map.lap_length_cm)
                     self._lap_count += 1
+                    self.on_lap_complete(lap_time_s=self._t_since_wrap, source=self.source)
                     self._s_since_wrap = 0.0
                     self._t_since_wrap = 0.0
 
@@ -333,12 +336,179 @@ class TrackMapDriver:
 
         self._lap_samples.append((i_hat, direction, err, wheel, speed, conf, v_est, omega_dps, edge_gap, k_near, bend_far, omega_cm))
 
+        # Lag-compensated feedforward (pre-steer + pre-brake pace) gated by alpha
+        steer_ff = 0.0
+        pace_hint = None
+        if alpha > 0.0:
+            bm = self.board_map
+            bin_cm = max(1.0, bm.lap_length_cm / MAP_BINS)
+            sched = bm.sched_for(direction)
+            k_act, _, _ = bm.ref_for(direction)
+            v_look = max(v_est, 0.45 * self.top_speed)
+            lead_s = int(round(v_look * (self.delay + 0.08) / bin_cm))
+            j_s = (i_hat + lead_s) % MAP_BINS
+            raw_ff = float(sched["steer_ff"][j_s] + 180.0 * k_act[j_s])
+            steer_ff = float(alpha * np.clip(raw_ff, -22.0, 22.0))
+
+            brake_bins = max(2, int(round(v_look * (self.delay + 0.35) / bin_cm)))
+            brk_idx = (i_hat + np.arange(brake_bins + 1)) % MAP_BINS
+            pace_hint = float(np.min(sched["pace"][brk_idx]))
+
         return dict(
-            steer_ff=0.0, pace_hint=None, alpha=alpha, loc_conf=loc_conf,
+            steer_ff=steer_ff, pace_hint=pace_hint, alpha=alpha, loc_conf=loc_conf,
             direction=direction, bin_idx=i_hat,
             s_cm=i_hat / MAP_BINS * self.board_map.lap_length_cm,
             lap=self._lap_count, learning_mode="tracking",
         )
+
+    def on_lap_complete(self, lap_time_s=None, source="sim"):
+        """Apply Iterative Learning Control (ILC) over the completed lap's per-bin telemetry."""
+        if self.board_map is None or len(self._lap_samples) < 20:
+            self._lap_samples.clear()
+            return {}
+        bm = self.board_map
+        direction = self._last_dir
+        sched = bm.sched_for(direction)
+        bin_cm = max(1.0, bm.lap_length_cm / MAP_BINS)
+
+        # Group samples by bin for the active direction
+        by_bin = [[] for _ in range(MAP_BINS)]
+        for row in self._lap_samples:
+            if row[1] == direction:
+                by_bin[int(row[0]) % MAP_BINS].append(row)
+
+        delta_p = np.zeros(MAP_BINS, dtype=np.float64)
+        new_ff = sched["steer_ff"].copy()
+        min_gap_lap = 99.0
+        max_err_lap = 0.0
+        visited_bins = 0
+        for i, rows in enumerate(by_bin):
+            if not rows:
+                continue
+            visited_bins += 1
+            errs = np.array([r[2] for r in rows], dtype=np.float64)
+            ws = np.array([r[3] for r in rows], dtype=np.float64)
+            confs = np.array([r[5] for r in rows], dtype=np.float64)
+            vs = np.array([r[6] for r in rows], dtype=np.float64)
+            oms = np.array([abs(r[7]) for r in rows], dtype=np.float64)
+            gaps = [r[8] for r in rows if r[8] is not None]
+
+            max_err = float(np.max(np.abs(errs)))
+            mean_err = float(np.mean(errs))
+            sat_frac = float(np.mean(np.abs(ws - 50.0) >= 47.0))
+            min_conf = float(np.min(confs))
+            mean_v = float(np.mean(vs))
+            max_yaw = float(np.max(oms))
+            min_gap = float(min(gaps)) if gaps else None
+
+            max_err_lap = max(max_err_lap, max_err)
+            if min_gap is not None:
+                min_gap_lap = min(min_gap_lap, min_gap)
+
+            # Composite bin stress in [0, 1]
+            s_err = max(0.0, (max_err - 0.14) / 0.22)
+            s_sat = max(0.0, (sat_frac - 0.25) / 0.45)
+            s_conf = max(0.0, (0.60 - min_conf) / 0.35)
+            s_yaw = max(0.0, (max_yaw - 1.35 * self.target_yaw) / max(self.target_yaw, 15.0)) if self.target_yaw > 0 else 0.0
+            s_gap = max(0.0, (1.5 - min_gap) / 1.0) if min_gap is not None else 0.0
+            stress = min(1.0, max(s_err, s_sat, s_conf, s_yaw, s_gap))
+
+            if stress < 0.25:
+                delta_p[i] = max(delta_p[i], 0.05)
+            elif stress >= 0.55:
+                brk_w = max(3, int(round(mean_v * (self.delay + 0.30) / bin_cm)))
+                for off in range(brk_w + 1):
+                    j = (i - off) % MAP_BINS
+                    taper = 0.5 + 0.5 * (1.0 - off / max(1, brk_w))
+                    delta_p[j] = min(delta_p[j], -0.09 * taper)
+
+            # Causal steering feedforward ILC: shift residual error back by `delay`
+            lead_i = int(round(mean_v * self.delay / bin_cm))
+            act = (i - lead_i) % MAP_BINS
+            new_ff[act] = float(np.clip(0.95 * new_ff[act] + 18.0 * np.clip(mean_err, -0.40, 0.40), -22.0, 22.0))
+            sched["visits"][i] += 1.0
+
+            # Slow geometry EMA on clean frames
+            mean_conf = float(np.mean(confs))
+            if mean_conf >= 0.75:
+                beta = 0.12
+                mk = float(np.mean([r[9] for r in rows]))
+                mb = float(np.mean([r[10] for r in rows]))
+                mo = float(np.mean([r[11] for r in rows]))
+                if direction == "fwd":
+                    bm.k_ref[i] = (1.0 - beta) * bm.k_ref[i] + beta * mk
+                    bm.k_far_ref[i] = (1.0 - beta) * bm.k_far_ref[i] + beta * mb
+                    bm.omega_cm_ref[i] = (1.0 - beta) * bm.omega_cm_ref[i] + beta * mo
+                else:
+                    ci = MAP_BINS - 1 - i
+                    bm.k_ref[ci] = (1.0 - beta) * bm.k_ref[ci] + beta * (-mk)
+                    bm.k_far_rev[i] = (1.0 - beta) * bm.k_far_rev[i] + beta * mb
+                    bm.omega_cm_ref[ci] = (1.0 - beta) * bm.omega_cm_ref[ci] + beta * (-mo)
+
+        sched["pace"] = np.clip(sched["pace"] + _circular_smooth(delta_p, (0.2, 0.6, 0.2)), 0.0, 1.0)
+        sched["steer_ff"] = np.clip(_circular_smooth(new_ff, (0.2, 0.6, 0.2)), -22.0, 22.0)
+        bm.laps_learned += 1
+
+        lpm = (60.0 / lap_time_s) if (lap_time_s is not None and lap_time_s > 2.0) else 0.0
+        if lap_time_s is not None and lap_time_s > 2.0 and visited_bins >= int(0.60 * MAP_BINS):
+            if bm.best_lap_s is None or lap_time_s < bm.best_lap_s:
+                bm.best_lap_s = float(lap_time_s)
+                bm.best_lpm = float(lpm)
+            bm.history.append({
+                "dir": direction,
+                "lap_s": round(float(lap_time_s), 2),
+                "lpm": round(float(lpm), 2),
+                "min_gap_cm": None if min_gap_lap > 50.0 else round(min_gap_lap, 2),
+                "max_err": round(max_err_lap, 3),
+                "source": str(source),
+            })
+            bm.history = bm.history[-30:]
+
+        self._lap_samples.clear()
+        return dict(direction=direction, lap_s=lap_time_s, lpm=lpm, visited_bins=visited_bins, max_err=max_err_lap)
+
+    def record_crash(self, source="sim", window_cm=65.0):
+        """Penalize `pace` across the `window_cm` approach bins leading into the failure bin."""
+        if self.board_map is None or self._last_locked_bin is None or self._t_since_locked > 2.0:
+            return False
+        bm = self.board_map
+        direction = self._last_locked_dir
+        sched = bm.sched_for(direction)
+        bin_cm = max(1.0, bm.lap_length_cm / MAP_BINS)
+        n_bins = max(4, int(round(float(window_cm) / bin_cm)))
+        b0 = int(self._last_locked_bin)
+        for off in range(n_bins + 1):
+            j = (b0 - off) % MAP_BINS
+            taper = 0.5 + 0.5 * (1.0 - off / max(1, n_bins))
+            sched["pace"][j] = float(np.clip(sched["pace"][j] - 0.18 * taper, 0.0, 1.0))
+        # Also nudge pre-steer slightly in the direction of recent error before crash
+        if self._lap_samples:
+            recent = [r for r in self._lap_samples[-15:] if r[1] == direction]
+            if recent:
+                mean_err = float(np.mean([r[2] for r in recent]))
+                mean_v = float(np.mean([r[6] for r in recent]))
+                lead = int(round(mean_v * self.delay / bin_cm))
+                act = (b0 - lead) % MAP_BINS
+                for off in (-1, 0, 1):
+                    j = (act + off) % MAP_BINS
+                    sched["steer_ff"][j] = float(np.clip(sched["steer_ff"][j] + 10.0 * np.clip(mean_err, -0.4, 0.4), -22.0, 22.0))
+        return True
+
+    def finish_run(self, off_track=False, source="sim"):
+        """Finalize a run: apply crash backoff if `off_track`, or partial clean update if >=25% lap driven."""
+        info = dict(off_track=bool(off_track), crash_penalized=False, laps_learned=0)
+        if self.board_map is None:
+            return info
+        if off_track:
+            info["crash_penalized"] = self.record_crash(source=source)
+        elif len(self._lap_samples) >= 40:
+            bins_seen = len({int(r[0]) for r in self._lap_samples if r[1] == self._last_dir})
+            if bins_seen >= int(0.25 * MAP_BINS):
+                self.on_lap_complete(lap_time_s=None, source=source)
+        self.board_map.runs_learned += 1
+        info["laps_learned"] = self.board_map.laps_learned
+        info["runs_learned"] = self.board_map.runs_learned
+        return info
 
     def _try_close_lap(self):
         win_cm = 100.0

@@ -179,3 +179,72 @@ def test_kidnapped_car_drops_alpha_then_relocks_to_new_direction():
         s_pos = (s_pos - v * dt) % length_cm
     assert min_alpha < 0.25
     assert out["direction"] == "rev" and out["loc_conf"] >= 0.70
+
+
+def test_feedforward_pre_brakes_and_pre_steers_ahead_of_upcoming_hairpin():
+    from fpv.track_map import MAP_BINS, BoardMap, TrackMapDriver
+
+    bm = BoardMap.empty("hairpin")
+    bm.lap_length_cm = 480.0   # 4.0 cm per bin
+    bm.k_ref[:] = 0.0
+    bm.k_ref[50:61] = 0.08     # sharp right hairpin at bins 50..60
+    bm.fwd["pace"][:] = 0.95
+    bm.fwd["pace"][50:61] = 0.15
+    drv = TrackMapDriver(board_map=bm, name="hairpin", delay=0.68)
+
+    # Lock sharply at bin 45 (v=25 cm/s -> steer lookahead ~19 cm = 5 bins -> hits bin 50!; brake ~26 cm = 6 bins -> hits 51!)
+    drv._bel_fwd[:] = 0.0
+    drv._bel_rev[:] = 0.0
+    drv._bel_fwd[45] = 1.0
+    res_st = LaneResult(np.zeros((5, 2)), 0.0, 0.95, ground=np.stack([np.zeros(40), np.arange(5.0, 45.0)], 1))
+    out = drv.step(res_st, 0.04, v_est=25.0, omega_dps=0.0, wheel=50.0, speed=85.0, fit_k=0.0)
+    assert out["alpha"] > 0.85
+    assert out["pace_hint"] is not None and out["pace_hint"] < 0.30
+    assert out["steer_ff"] > 5.0
+
+    # When unlocalized (uniform belief), alpha == 0.0 and feedforward must be 0.0
+    drv.reset_episode()
+    out_u = drv.step(res_st, 0.04, v_est=25.0, omega_dps=0.0, wheel=50.0, speed=85.0, fit_k=0.0)
+    assert out_u["alpha"] == 0.0 and out_u["steer_ff"] == 0.0
+
+
+def test_ilc_speeds_up_clean_bins_slows_stressed_bins_and_shifts_steer_ff_causally():
+    from fpv.track_map import MAP_BINS, BoardMap, TrackMapDriver
+
+    bm = BoardMap.empty("ilc")
+    bm.lap_length_cm = 480.0   # 4.0 cm/bin
+    bm.fwd["pace"][:] = 0.60
+    bm.fwd["steer_ff"][:] = 0.0
+    drv = TrackMapDriver(board_map=bm, name="ilc", delay=0.68)
+    # Populate a synthetic completed lap buffer: bins 0..39 super clean, bins 50..60 wide right error & saturated
+    v = 20.0   # 0.68 s * 20 cm/s = 13.6 cm -> ~3 bins causal lead!
+    for i in range(MAP_BINS):
+        if 50 <= i <= 60:
+            drv._lap_samples.append((i, "fwd", +0.35, 99.0, 70.0, 0.85, v, 25.0, 0.6, 0.06, 0.8, 0.02))
+        else:
+            drv._lap_samples.append((i, "fwd", 0.02, 52.0, 85.0, 0.95, v, 0.0, 3.5, 0.0, 0.0, 0.0))
+    drv._last_dir = "fwd"
+    drv.on_lap_complete(lap_time_s=24.0, source="sim")
+
+    # Clean straight bins (10..30) sped up
+    assert np.mean(bm.fwd["pace"][10:30]) > 0.63
+    # Stressed corner & its braking approach window (44..58) slowed down
+    assert np.mean(bm.fwd["pace"][44:58]) < 0.56
+    # Causal pre-steer shifted earlier (~bin 47..56) turned positive (steer right earlier!)
+    assert np.mean(bm.fwd["steer_ff"][47:56]) > 2.5
+
+
+def test_crash_penalty_backs_off_approach_window_only():
+    from fpv.track_map import BoardMap, TrackMapDriver
+
+    bm = BoardMap.empty("crash")
+    bm.lap_length_cm = 480.0   # 4.0 cm/bin -> 65 cm window ~= 16 bins
+    bm.fwd["pace"][:] = 0.80
+    drv = TrackMapDriver(board_map=bm, name="crash", delay=0.68)
+    drv._last_locked_bin = 70
+    drv._last_locked_dir = "fwd"
+    drv._t_since_locked = 0.1
+    assert drv.record_crash(source="sim", window_cm=65.0) is True
+    assert bm.fwd["pace"][68] <= 0.68
+    assert bm.fwd["pace"][62] < 0.72
+    assert bm.fwd["pace"][20] == pytest.approx(0.80)
