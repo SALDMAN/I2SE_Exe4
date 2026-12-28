@@ -236,3 +236,146 @@ def test_default_top_speed_scales_with_power():
     assert ts() == pytest.approx(15.0)
     assert ts("--power", "32") == pytest.approx(30.0)
     assert ts("--power", "32", "--top-speed", "45") == pytest.approx(45.0)
+
+
+def test_min_power_linearizes_above_deadband_and_keeps_stop():
+    car = RealCar(power=26, min_power=16)
+    assert car.send(50, 0)[10] == 0x80
+    assert car.send(50, 50)[10] == 0x80 + 21
+    assert car.send(50, 100)[10] == 0x80 + 26
+    with pytest.raises(ValueError):
+        RealCar(power=20, min_power=20)
+
+
+def test_trim_shifts_steering_centre_and_full_lock():
+    from run_car import parser
+    assert RealCar(trim=4.0).send(50, 0)[9] > 0x80 > RealCar(trim=-4.0).send(50, 0)[9]
+    assert RealCar(steer_power=100, trim=4.0).send(100, 0)[9] > RealCar(steer_power=100, trim=0.0).send(100, 0)[9]
+    assert parser().parse_args(["--trim", "3.5", "--min-power", "15"]).min_power == 15
+    with pytest.raises(SystemExit):
+        parser().parse_args(["--trim", "25"])
+
+
+def test_left_steer_power_balances_asymmetric_steering():
+    from run_car import parser
+    car = RealCar(steer_power=100, left_steer_power=60, trim=5.0)
+    center = 0x80 + 10
+    assert car.send(50, 0)[9] == center
+    assert car.send(100, 0)[9] == center + 100
+    assert car.send(0, 0)[9] == center - 60
+    assert parser().parse_args(["--left-steer-power", "65"]).left_steer_power == 65
+    with pytest.raises(ValueError):
+        RealCar(steer_power=100, left_steer_power=128)
+
+
+def test_adaptive_frame_saving_skips_frames_on_straight_and_keeps_driving():
+    from fpv.motion import Motion
+    straight = Sim(track=Track("pink")).render()
+    loop = DriveLoop(FakeCamera(straight), RealCar(dry_run=True), Controller(max_speed=80, min_speed=80),
+                     motion=Motion(0.5, top_speed=16.0), max_skip=4)
+    loop.start(now=0.0)
+    for i in range(40):
+        *_, speed, state = loop.tick(i * 0.04)
+        assert state == "driving" and speed > 0
+    assert loop.frames_total == 40
+    assert loop.frames_saved >= 20 and loop.frames_processed <= 20
+    assert loop.saved_pct >= 50.0
+
+    # Right before a sharp bend (board1 start, far-horizon bend active), adaptive saving wakes to 100% rate
+    corner_loop = DriveLoop(FakeCamera(ROAD), RealCar(dry_run=True), Controller(max_speed=80, min_speed=80),
+                            motion=Motion(0.5, top_speed=16.0), max_skip=4)
+    corner_loop.start(now=0.0)
+    for i in range(10):
+        assert corner_loop.tick(i * 0.04)[-1] == "driving"
+    assert corner_loop.frames_saved == 0 and corner_loop.frames_processed == 10
+
+
+def test_steer_expo_softens_center_without_losing_full_lock():
+    from run_car import parser
+    lin = RealCar(steer_power=70, left_steer_power=66, trim=2.0, steer_expo=0.0)
+    exp = RealCar(steer_power=70, left_steer_power=66, trim=2.0, steer_expo=0.45)
+    # Center, full left, and full right must stay identical
+    for w in (0.0, 50.0, 100.0):
+        assert exp.send(w, 0)[9] == lin.send(w, 0)[9]
+    # Small straight-line corrections (50 +/- 15) must be noticeably gentler with expo
+    center = lin.send(50.0, 0)[9]
+    assert abs(exp.send(65.0, 0)[9] - center) < abs(lin.send(65.0, 0)[9] - center) - 4
+    assert abs(exp.send(35.0, 0)[9] - center) < abs(lin.send(35.0, 0)[9] - center) - 4
+    assert parser().parse_args(["--steer-expo", "0.45"]).steer_expo == 0.45
+
+
+def test_drive_loop_uses_track_map_and_handles_midrun_lane_lost_without_corrupting_recovery():
+    from fpv.motion import Motion
+    from fpv.track_map import BoardMap, TrackMapDriver
+
+    bm = BoardMap.empty("live_test")
+    bm.lap_length_cm = 480.0
+    bm.k_ref[:] = 0.0
+    bm.k_far_ref[:] = 0.0
+    bm.k_ref[50:65] = 0.08
+    bm.fwd["pace"][:] = 0.90
+    bm.fwd["pace"][44:65] = 0.25
+    bm.fwd["steer_ff"][46:65] = 14.0
+
+    drv = TrackMapDriver(board_map=bm, name="live_test", delay=0.30, top_speed=20.0)
+    drv._bel_fwd[:] = 0.0
+    drv._bel_rev[:] = 0.0
+    drv._bel_fwd[45] = 1.0
+    drv._last_locked_bin = 45
+    drv._last_locked_dir = "fwd"
+    drv._t_since_locked = 0.0
+
+    straight = Sim(track=Track("pink")).render()
+    base = DriveLoop(FakeCamera(straight), RealCar(dry_run=True), Controller(max_speed=80, min_speed=40),
+                     motion=Motion(0.30, top_speed=20.0))
+    mapped = DriveLoop(FakeCamera(straight), RealCar(dry_run=True), Controller(max_speed=80, min_speed=40),
+                       motion=Motion(0.30, top_speed=20.0), track_map=drv)
+    base.start(now=0.0)
+    mapped.start(now=0.0)
+    # Drive several frames so motion.v spins up above 1 cm/s and feedforward engages
+    for i in range(1, 18):
+        t = i * 0.04
+        _, _, w_base, _, _ = base.tick(t)
+        _, _, w_map, _, st = mapped.tick(t)
+        assert st == "driving"
+    assert mapped.map_out is not None and mapped.map_out["alpha"] > 0.6
+    assert w_map > w_base + 5.0
+
+    # Trigger mid-run lane_lost: crash penalty must fire ONCE (not repeatedly on every lane_lost tick)
+    bin_before = drv._last_locked_bin
+    pace_before = float(bm.fwd["pace"][bin_before])
+    mapped.camera.frame = BLANK
+    t_now = 18 * 0.04
+    for _ in range(30):
+        t_now += 0.04
+        *_, st = mapped.tick(t_now)
+    assert st == "lane_lost"
+    pace_after_1 = float(bm.fwd["pace"][bin_before])
+    assert pace_after_1 < pace_before - 0.10
+    # More lane_lost ticks must NOT double-penalize the same event
+    for _ in range(10):
+        t_now += 0.04
+        mapped.tick(t_now)
+    assert float(bm.fwd["pace"][bin_before]) == pytest.approx(pace_after_1)
+
+    # Road returns -> recovers cleanly to driving
+    mapped.camera.frame = straight
+    assert mapped.tick(t_now + 0.04)[-1] == "driving"
+
+
+def test_dry_run_never_saves_track_map_to_disk(tmp_path):
+    from fpv.track_map import map_path
+    from run_car import finalize_run_learning, parser
+
+    a = parser().parse_args(["--profile", "white", "--profiles-dir", str(tmp_path), "--no-map", "--reset-map"])
+    assert a.no_map is True and a.reset_map is True
+
+    # Simulate a dry-run (go=False) with an active TrackMapDriver that has a built BoardMap
+    from fpv.track_map import BoardMap, TrackMapDriver
+    a_dry = parser().parse_args(["--profile", "drytest", "--profiles-dir", str(tmp_path)])
+    assert a_dry.go is False
+    drv = TrackMapDriver(board_map=BoardMap.empty("drytest"), name="drytest")
+    loop = DriveLoop(FakeCamera(), RealCar(dry_run=True), Controller(), track_map=drv)
+    finalize_run_learning(a_dry, loop, csv_path=None, orig_path=None)
+    assert not (tmp_path / "drytest_map.json").exists()
+    assert not (map_path("drytest", str(tmp_path)) and (tmp_path / "drytest_map.json").exists())

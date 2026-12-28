@@ -494,13 +494,13 @@ class TrackMapDriver:
                     sched["steer_ff"][j] = float(np.clip(sched["steer_ff"][j] + 10.0 * np.clip(mean_err, -0.4, 0.4), -22.0, 22.0))
         return True
 
-    def finish_run(self, off_track=False, source="sim"):
+    def finish_run(self, off_track=False, source="sim", already_penalized=False):
         """Finalize a run: apply crash backoff if `off_track`, or partial clean update if >=25% lap driven."""
         info = dict(off_track=bool(off_track), crash_penalized=False, laps_learned=0)
         if self.board_map is None:
             return info
         if off_track:
-            info["crash_penalized"] = self.record_crash(source=source)
+            info["crash_penalized"] = True if already_penalized else self.record_crash(source=source)
         elif len(self._lap_samples) >= 40:
             bins_seen = len({int(r[0]) for r in self._lap_samples if r[1] == self._last_dir})
             if bins_seen >= int(0.25 * MAP_BINS):
