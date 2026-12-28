@@ -47,10 +47,10 @@ def parser():
     ap.add_argument("--turn-circle", type=between(10, 300), default=None,
                     help="cm across the circle the car drives at wheel 100 with this --steer-power (see docs/test_guide.md)")
     ap.add_argument("--delay", type=between(0, 1), default=0.3, help="seconds the picture arrives late")
-    ap.add_argument("--top-speed", type=between(1, 200), default=15.0,
+    ap.add_argument("--top-speed", type=between(1, 200), default=None,
                     help="cm/s at speed 100 with this --power (see docs/test_guide.md)")
     ap.add_argument("--target", choices=["left", "middle", "right"], default="middle")
-    ap.add_argument("--time", type=float, default=60.0, help="seconds to drive")
+    ap.add_argument("--time", type=float, default=None, help="seconds to drive (default: no limit)")
     ap.add_argument("--out", default="out")
     return ap
 
@@ -61,6 +61,13 @@ def steer_angle(a):
         return math.degrees(math.atan(2 * Sim.WHEELBASE / a.turn_circle))
     # shortcut: guess from Yair's video, where 64 steps gave a circle of about 54 cm; measure --turn-circle to replace it
     return min(30.0, 18.4 * a.steer_power / STEER_POWER)
+
+
+def top_speed(a):
+    """cm/s at speed 100; scales with --power unless measured and passed via --top-speed."""
+    if a.top_speed is not None:
+        return a.top_speed
+    return 15.0 * a.power / POWER
 
 
 def build(a):
@@ -76,7 +83,7 @@ def build(a):
     return DriveLoop(camera, RealCar(dry_run=not a.go, power=a.power, steer_power=a.steer_power),
                      Controller(max_speed=a.max_speed, min_speed=min(a.min_speed, a.max_speed), max_steer=steer_angle(a)),
                      Recorder(a.out, name, camera.fps, (w, h)), a.target, a.max_steer,
-                     Motion(a.delay, a.top_speed, steer_angle(a)))
+                     Motion(a.delay, top_speed(a), steer_angle(a)))
 
 
 def main():

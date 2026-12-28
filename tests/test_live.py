@@ -228,3 +228,11 @@ def test_the_program_knows_how_sharply_the_car_turns():
 def test_weaker_steering_gets_more_wheel():
     from tests.test_controller import res
     assert Controller(max_steer=20).step(res(0.1))[0] > Controller().step(res(0.1))[0] > 50
+
+
+def test_default_top_speed_scales_with_power():
+    from run_car import parser, top_speed
+    ts = lambda *a: top_speed(parser().parse_args(list(a)))
+    assert ts() == pytest.approx(15.0)
+    assert ts("--power", "32") == pytest.approx(30.0)
+    assert ts("--power", "32", "--top-speed", "45") == pytest.approx(45.0)

@@ -36,8 +36,15 @@ COLORS = {              # board, lines (BGR)
 }
 
 
+def board_names():
+    """All available track names: 'oval' plus every board stored in fpv/boards.json."""
+    with open(os.path.join(os.path.dirname(__file__), "boards.json"), encoding="utf-8") as f:
+        return ["oval"] + list(json.load(f).keys())
+
+
 class Track:
-    def __init__(self, shape="oval", colors="white"):
+    def __init__(self, shape="oval", colors="white", reverse=False):
+        self.reverse = bool(reverse)
         self.outer = self.inner = self.dashes = None       # traced lines, if the board has them
         if shape == "oval":
             t = np.linspace(0, 2 * np.pi, 2000, endpoint=False)
@@ -50,6 +57,8 @@ class Track:
             self.center = self._smooth_loop(np.array(b["points"]))
             if "outer" in b:
                 self.outer, self.inner, self.dashes = (np.array(b[k]) for k in ("outer", "inner", "dashes"))
+        if self.reverse:
+            self.center = self.center[::-1].copy()
         d = np.roll(self.center, -1, 0) - np.roll(self.center, 1, 0)
         d /= np.linalg.norm(d, axis=1, keepdims=True)
         self.tangent = d
@@ -129,9 +138,14 @@ class Sim:
     SPEED_TAU = 0.25      # s, motor lag
 
     def __init__(self, fps=25.0, seed=0, track=None, target="middle", delay=0.0, top_speed=MAX_SPEED,
-                 max_steer=None):
+                 max_steer=None, physics=None, start_idx=0):
+        self.physics = dict(physics) if physics else None
+        if self.physics:
+            delay = float(self.physics.get("delay", delay))
+            top_speed = float(self.physics.get("top_speed", top_speed))
         self.max_steer = self.MAX_STEER if max_steer is None else math.radians(max_steer)
         self.track, self.top_speed = track or Track(), top_speed
+        self.start_idx = int(start_idx) % len(self.track.center)
         self.late = round(delay * fps)                      # steps before a command reaches the car; like a late picture
         self.target = {"left": 0.5, "middle": 0.0, "right": -0.5}[target] * self.track.lane   # + = left
         self.dt = 1.0 / fps
@@ -140,9 +154,11 @@ class Sim:
         self._build_camera()
         self.reset()
 
-    def reset(self):
+    def reset(self, start_idx=None):
         tr = self.track
-        i0 = 0
+        if start_idx is not None:
+            self.start_idx = int(start_idx) % len(tr.center)
+        i0 = self.start_idx
         self.pos = tr.center[i0] + tr.normal[i0] * self.target
         self.yaw = math.atan2(*tr.tangent[i0][::-1])
         self.steer = 0.0
@@ -155,6 +171,7 @@ class Sim:
         self.off_track = False
         self.max_lat = 0.0
         self._last_idx = i0
+        self._unwrapped = 0
 
     def _build_camera(self):
         fx = (W / 2) / math.tan(math.radians(HFOV_DEG / 2))
@@ -193,20 +210,47 @@ class Sim:
         wheel = min(100.0, max(0.0, wheel))
         speed = min(100.0, max(0.0, speed))
         dt = self.dt
-        tgt_steer = (wheel - 50.0) / 50.0 * self.max_steer      # + = right
+        speed_scale = 1.0
+        turn_drag = 0.0
+        turn_boost_comp = 0.0
+        yaw_noise_dps = 0.0
+        if self.physics:
+            bias = float(self.physics.get("trim_bias", 50.0))
+            delta = wheel - bias
+            if delta >= 0:
+                ms = math.radians(float(self.physics.get("right_steer_deg", math.degrees(self.max_steer))))
+            else:
+                ms = math.radians(float(self.physics.get("left_steer_deg", math.degrees(self.max_steer))))
+            x = delta / 50.0
+            expo = float(self.physics.get("steer_expo", 0.0))
+            if expo > 0.0:
+                x = (1.0 - expo) * x + expo * x * abs(x)
+            sat = max(0.2, float(self.physics.get("steer_sat", 1.0)))
+            x = float(np.clip(x / sat, -1.0, 1.0)) if sat < 1.0 else float(np.clip(x, -1.2, 1.2))
+            tgt_steer = x * ms
+            speed_scale = float(self.physics.get("speed_scale", 1.0))
+            turn_drag = max(0.0, float(self.physics.get("turn_drag", 0.0)))
+            turn_boost_comp = max(0.0, float(self.physics.get("turn_boost_comp", 0.0)))
+            yaw_noise_dps = max(0.0, float(self.physics.get("yaw_noise_dps", 0.0)))
+        else:
+            tgt_steer = (wheel - 50.0) / 50.0 * self.max_steer      # + = right
         self.steer += (tgt_steer - self.steer) * min(1.0, dt / self.STEER_TAU)
-        self.v += (speed / 100.0 * self.top_speed - self.v) * min(1.0, dt / self.SPEED_TAU)
+        net_drag = max(0.0, turn_drag - turn_boost_comp)
+        drag_f = max(0.25, 1.0 - net_drag * min(1.0, abs(self.steer) / max(self.max_steer, 1e-3)))
+        v_tgt = speed / 100.0 * self.top_speed * speed_scale * drag_f
+        self.v += (v_tgt - self.v) * min(1.0, dt / self.SPEED_TAU)
         # y points down, so turning right = increasing yaw
         self.yaw += self.v / self.WHEELBASE * math.tan(self.steer) * dt
+        if yaw_noise_dps > 0.0 and self.v > 0.5:
+            self.yaw += math.radians(float(self.rng.normal(0.0, yaw_noise_dps))) * dt
         self.pos = self.pos + self.v * dt * np.array([math.cos(self.yaw), math.sin(self.yaw)])
         self.travelled += self.v * dt
         self.t += dt
         idx, lat = self.track.nearest(self.pos, self._last_idx)
         n = len(self.track.center)
-        if self._last_idx > 0.9 * n and idx < 0.1 * n:
-            self.laps += 1
-        elif self._last_idx < 0.1 * n and idx > 0.9 * n:
-            self.laps -= 1                                  # rolled back over the line
+        d_idx = (idx - self._last_idx + n // 2) % n - n // 2
+        self._unwrapped += d_idx
+        self.laps = self._unwrapped // n
         self._last_idx = idx
         self.progress = idx
         self.lateral = lat - self.target
